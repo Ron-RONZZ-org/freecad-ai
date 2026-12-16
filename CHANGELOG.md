@@ -54,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **DeepSeek thinking requests no longer send `temperature`.** DeepSeek ignores
+  temperature while thinking, so the client omits the field when thinking is
+  enabled (it is still sent for the thinking-off loop).
+
 - **Visual-verification rule now follows actual vision availability.** The
   Act prompt's "Verify visually" bullet is only included when a viewport
   capture can actually reach the model (vision-capable profile or an MCP
