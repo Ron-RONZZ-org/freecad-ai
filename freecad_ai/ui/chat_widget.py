@@ -42,7 +42,8 @@ from ..config import (LOGS_DIR, add_config_listener, compaction_threshold,
 from ..core.conversation import Conversation
 from ..core.executor import extract_code_blocks, extract_truncated_block, execute_code
 from ..core.loop_control import (
-    reasoning_to_persist, resolve_turn_outcome, should_continue_loop)
+    ToolLoopGuard, reasoning_to_persist, resolve_turn_outcome,
+    should_continue_loop)
 from ..core.input_history import InputHistory
 from ..core.references import reference_token, references_from_selection
 from ..core.replay import (
@@ -93,6 +94,18 @@ def _render_note(text):
         f'<div style="color: {colors["thinking_text"]}; font-size: 9pt; '
         f'margin: 2px 12px;">{_html_escape(text)}</div>'
     )
+
+
+def _add_turn_note(widget, text: str):
+    """Append a display-only note to the current turn's reply."""
+    widget._turn_notes.append(text)
+    note_html = _render_note(text)
+    if getattr(widget, "_streaming_active", False):
+        widget._live_notes = getattr(widget, "_live_notes", [])
+        widget._live_notes.append(note_html)
+        _schedule_stream_refresh(widget)
+    else:
+        widget._append_html(note_html)
 
 
 def _capture_scroll(widget):
@@ -405,6 +418,8 @@ class _LLMWorker(QThread):
         self._tool_result_wait = QtCore.QWaitCondition()
         self._pending_result = None
         self._max_tool_turns = get_config().max_tool_turns  # 0 = endless
+        self._doomloop_repeat_limit = max(
+            2, int(getattr(get_config(), "doomloop_repeat_limit", 3)))
         self._strip_thinking = False  # resolved per client in _apply_client
         self._optimize_caching = False
         self._preserve_reasoning = True
@@ -554,6 +569,8 @@ class _LLMWorker(QThread):
     def _tool_loop(self, walker):
         """Agentic loop: stream -> execute tools -> feed results -> repeat."""
         turn = 0
+        guard = ToolLoopGuard(
+            repeat_limit=getattr(self, "_doomloop_repeat_limit", 3))
         while should_continue_loop(self._max_tool_turns, turn, self.isInterruptionRequested()):
             text_parts = []
             thinking_parts = []
@@ -639,27 +656,45 @@ class _LLMWorker(QThread):
             results = []
             turn_images = []
             mutated = False
-            for tc in tool_calls:
-                # Pre-tool-use hook
-                from ..hooks import fire_hook as _fire_hook
-                hook_result = _fire_hook("pre_tool_use", {
-                    "tool_name": tc.name,
-                    "arguments": tc.arguments,
-                    "turn": turn,
-                })
-                blocked = bool(hook_result.get("block"))
+            guard_stop = None
+            for tc_index, tc in enumerate(tool_calls):
+                decision = guard.check(tc.name, tc.arguments)
+                if decision.kind == "stop":
+                    guard_stop = decision
+                    stop_text = f"Error: Doomloop guard stopped: {decision.message}"
+                    for remaining in tool_calls[tc_index:]:
+                        self._emit(self.tool_call_finished, remaining.name,
+                                   remaining.id, False, stop_text)
+                        self._work.add_tool_result(remaining.id, stop_text)
+                        results.append({"tool_call_id": remaining.id,
+                                        "content": stop_text})
+                    break
+                skipped_by_guard = decision.kind == "warn"
                 t0 = time.time()
-                if blocked:
+                if skipped_by_guard:
                     result = {"success": False, "output": "",
-                              "error": f"Blocked by hook: {hook_result.get('reason', '')}"}
-                elif self.registry and (
-                        tc.name == "optimize_iteration"
-                        or getattr(self.registry.get(tc.name), "main_thread", True) is False):
-                    tr = self.registry.execute(tc.name, tc.arguments)
-                    result = {"success": tr.success, "output": tr.output,
-                              "error": tr.error, "images": tr.images or []}
+                              "error": decision.message}
+                    blocked = False
                 else:
-                    result = self._execute_tool_on_main_thread(tc.name, tc.arguments)
+                    # Pre-tool-use hook
+                    from ..hooks import fire_hook as _fire_hook
+                    hook_result = _fire_hook("pre_tool_use", {
+                        "tool_name": tc.name,
+                        "arguments": tc.arguments,
+                        "turn": turn,
+                    })
+                    blocked = bool(hook_result.get("block"))
+                    if blocked:
+                        result = {"success": False, "output": "",
+                                  "error": f"Blocked by hook: {hook_result.get('reason', '')}"}
+                    elif self.registry and (
+                            tc.name == "optimize_iteration"
+                            or getattr(self.registry.get(tc.name), "main_thread", True) is False):
+                        tr = self.registry.execute(tc.name, tc.arguments)
+                        result = {"success": tr.success, "output": tr.output,
+                                  "error": tr.error, "images": tr.images or []}
+                    else:
+                        result = self._execute_tool_on_main_thread(tc.name, tc.arguments)
                 elapsed = time.time() - t0
                 success = result.get("success", False)
                 output = result.get("output", "")
@@ -668,11 +703,13 @@ class _LLMWorker(QThread):
 
                 # Remember a document change and any image the tool produced
                 # (capture_viewport returns one) so the next model turn sees it.
-                if not blocked:
+                call_mutated = False
+                if not blocked and not skipped_by_guard:
                     definition = self.registry.get(tc.name) if self.registry else None
                     category = definition.category if definition is not None else "general"
                     if is_mutating_tool(tc.name, category):
                         mutated = True
+                        call_mutated = bool(success)
                 for image in result.get("images") or []:
                     try:
                         turn_images.append(to_content_block(image))
@@ -688,15 +725,18 @@ class _LLMWorker(QThread):
 
                 self._emit(self.tool_call_finished, tc.name, tc.id, success, result_text)
 
-                # Post-tool-use hook
-                _fire_hook("post_tool_use", {
-                    "tool_name": tc.name,
-                    "arguments": tc.arguments,
-                    "success": success,
-                    "output": output,
-                    "error": error,
-                    "turn": turn,
-                })
+                if not skipped_by_guard:
+                    # Post-tool-use hook
+                    _fire_hook("post_tool_use", {
+                        "tool_name": tc.name,
+                        "arguments": tc.arguments,
+                        "success": success,
+                        "output": output,
+                        "error": error,
+                        "turn": turn,
+                    })
+                    guard.record(tc.name, tc.arguments, result_text, success,
+                                 mutated=call_mutated)
 
                 self._work.add_tool_result(tc.id, result_text)
                 results.append({"tool_call_id": tc.id, "content": result_text})
@@ -724,6 +764,15 @@ class _LLMWorker(QThread):
                 "tool_calls": tc_dicts,
                 "results": results,
             })
+            if guard_stop is not None:
+                stop_msg = (
+                    "\n\n_⏹ Stopped: repeated identical tool call `{}` "
+                    "({} times) — possible doom loop._"
+                ).format(guard_stop.tool_name, guard_stop.repeat_count)
+                self._full_response += stop_msg
+                self._emit(self.token_received, stop_msg)
+                self._emit(self.response_finished, self._full_response)
+                return
             turn += 1
 
         # If a tool was interrupted mid-wait, the user already saw a tool-failure
@@ -2556,6 +2605,13 @@ class ChatDockWidget(QDockWidget):
         # The window is fixed for the whole turn so later tool rounds don't
         # drop older messages from under the prompt cache (#104, #47).
         start_index = self.conversation.window_start()
+        consistency_warnings = []
+        try:
+            from ..core.staleness import runtime_consistency_warnings
+            consistency_warnings = runtime_consistency_warnings(
+                self._tool_registry if use_tools else None)
+        except Exception as exc:
+            logger.warning("runtime consistency check failed: %s", exc)
         self._start_worker(
             self.conversation, system_prompt,
             registry=self._tool_registry, filter_names=filter_names,
@@ -2563,6 +2619,14 @@ class ChatDockWidget(QDockWidget):
             start_index=start_index,
             needs_vision=self._needs_vision(
                 cfg, self.conversation, start_index))
+        shown = getattr(self, "_shown_consistency_warnings", None)
+        if shown is None:
+            shown = self._shown_consistency_warnings = set()
+        for warning in consistency_warnings:
+            if warning in shown:
+                continue
+            shown.add(warning)
+            _add_turn_note(self, warning)
 
     @staticmethod
     def _needs_vision(cfg, conversation, start_index) -> bool:
@@ -3014,14 +3078,7 @@ class ChatDockWidget(QDockWidget):
         model."""
         if not self._from_current_worker():
             return
-        self._turn_notes.append(text)
-        note_html = _render_note(text)
-        if getattr(self, "_streaming_active", False):
-            self._live_notes = getattr(self, "_live_notes", [])
-            self._live_notes.append(note_html)
-            _schedule_stream_refresh(self)
-        else:
-            self._append_html(note_html)
+        _add_turn_note(self, text)
 
     @Slot(str, str)
     def _execute_tool_call(self, tool_name, arguments_json):

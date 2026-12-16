@@ -1,6 +1,8 @@
 ---
 name: technical-drawing
 description: "Export a native TechDraw drawing sheet (A4 PDF/SVG) with a template, title block, and projected views."
+requires-tools:
+  - export_drawing
 ---
 
 # Technical Drawing Export
@@ -15,7 +17,8 @@ template, title block, and collision-free layout.
 2. Call `export_drawing`:
    - `format`: `"svg"` or `"pdf"`
    - `filename`: output path, e.g. `~/Desktop/part_A4.pdf`
-   - `objects`: optional list of object names (default: all visible shapes)
+   - `objects`: required list of object names to project (explicit only;
+     there is no implicit all-visible export)
    - `views`: default `["Front", "Top", "Right"]`; add `Left`, `Rear`,
      `Bottom`, `FrontTopRight`, etc. as needed
    - `scale`: numeric drawing scale, default `1.0` (1:1)

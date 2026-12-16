@@ -1,7 +1,8 @@
 """Native TechDraw drawing export.
 
 A drawing sheet must be a real ``TechDraw::DrawPage`` built with a template and
-projected views, then exported by ``TechDrawGui``.  Hand-rendering a sheet from
+projected views, then exported by ``TechDrawGui``.  Callers pass explicit
+``objects`` to project; there is no implicit all-visible export.  Hand-rendering a sheet from
 view geometry loses the template, the title block and collision-free layout.
 
 ``TechDrawGui`` is only available in a GUI-enabled FreeCAD process (desktop
@@ -83,19 +84,6 @@ def _import_techdraw_gui():
     return TechDrawGui
 
 
-def _default_sources(doc):
-    """Visible non-TechDraw objects that have a Shape, in document order."""
-    sources = []
-    for obj in doc.Objects:
-        if obj.TypeId.startswith("TechDraw::") or not hasattr(obj, "Shape"):
-            continue
-        view_object = getattr(obj, "ViewObject", None)
-        if view_object is not None and not getattr(view_object, "Visibility", True):
-            continue
-        sources.append(obj)
-    return sources
-
-
 def _apply_title_block(template, title_block: dict | None):
     """Override template EditableTexts; reject unknown keys with the valid list."""
     if not title_block:
@@ -174,6 +162,18 @@ def _handle_export_drawing(
     if not filename:
         return ToolResult(success=False, output="", error="filename is required")
     objects = _coerce_str_list(objects)
+    if isinstance(objects, str):
+        objects = [objects] if objects.strip() else []
+    if not objects:
+        return ToolResult(
+            success=False, output="",
+            error=(
+                "objects is required: pass the explicit object name(s) to "
+                "project (e.g. objects=[\"Body\"]). Implicit all-visible "
+                "export is disabled so a drawing only shows the requested "
+                "part(s)."
+            ),
+        )
     views = _coerce_str_list(views)
     view_names = list(views) if views else list(DEFAULT_VIEWS)
     if isinstance(title_block, str):
@@ -197,26 +197,18 @@ def _handle_export_drawing(
         )
 
     def do(doc):
-        if objects:
-            sources = []
-            missing = []
-            for name in objects:
-                obj = _get_object(doc, name)
-                if obj is None:
-                    missing.append(name)
-                else:
-                    sources.append(obj)
-            if missing:
-                return ToolResult(
-                    success=False, output="",
-                    error=f"Objects not found: {', '.join(map(str, missing))}",
-                )
-        else:
-            sources = _default_sources(doc)
-        if not sources:
+        sources = []
+        missing = []
+        for name in objects:
+            obj = _get_object(doc, name)
+            if obj is None:
+                missing.append(name)
+            else:
+                sources.append(obj)
+        if missing:
             return ToolResult(
                 success=False, output="",
-                error="No visible shape objects to draw. Pass `objects` or create geometry first.",
+                error=f"Objects not found: {', '.join(map(str, missing))}",
             )
 
         template_path = resolve_template_path(template)
@@ -272,7 +264,8 @@ EXPORT_DRAWING = ToolDefinition(
         "Create a native TechDraw drawing page (DrawPage + DrawSVGTemplate + "
         "projected views) and export it as SVG or PDF with TechDrawGui. "
         "Use this for A4 plans, blueprints, technical drawings and sheet "
-        "exports. This is a GUI-only tool: it fails loudly in the console "
+        "exports. `objects` is required: pass the explicit object names to "
+        "project. This is a GUI-only tool: it fails loudly in the console "
         "binary because TechDrawGui cannot load there — never emulate a sheet "
         "by drawing view geometry yourself."
     ),
@@ -281,8 +274,9 @@ EXPORT_DRAWING = ToolDefinition(
         ToolParam("format", "string", "Export format", enum=["svg", "pdf"]),
         ToolParam("filename", "string", "Output file path"),
         ToolParam("objects", "array",
-                  "Object names to project (default: all visible shape objects)",
-                  required=False, items={"type": "string"}),
+                  "Explicit object names to project (required; no implicit "
+                  "all-visible default)",
+                  items={"type": "string"}),
         ToolParam("template", "string",
                   "SVG template path or filename (default: A4_Landscape_ISO5457_minimal.svg)",
                   required=False, default=""),

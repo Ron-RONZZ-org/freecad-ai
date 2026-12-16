@@ -35,7 +35,7 @@ TOOL_GUIDANCE = """\
 - For reading or changing parameters in a VarSet or Spreadsheet: use `read_variable_set`/`edit_variable_set` or `read_spreadsheet`/`edit_spreadsheet` — never `modify_property` on a spreadsheet cell (the change is lost on reload)
 - For deleting an object: use `delete_object`
 - For exporting to STEP, STL, or other formats: use `export_model`
-- For technical drawings, A4 sheets, blueprints or SVG/PDF sheet exports: use `export_drawing` (native TechDraw page + template + projected views). Never hand-render a sheet from view geometry or write an ad-hoc SVG/HTML drawing fallback — if `export_drawing` reports the GUI module is unavailable, tell the user to run it in the FreeCAD GUI/freecad-mcp service instead of faking the sheet.
+- For technical drawings, A4 sheets, blueprints or SVG/PDF sheet exports: use `export_drawing` with explicit `objects` (native TechDraw page + template + projected views). Never hand-render a sheet from view geometry or write an ad-hoc SVG/HTML drawing fallback — if `export_drawing` reports the GUI module is unavailable, tell the user to run it in the FreeCAD GUI/freecad-mcp service instead of faking the sheet.
 - For undoing the last operation: use `undo`
 - For asking the user to pick geometry in the 3D viewport: use `select_geometry`
 - For screenshots: use `capture_viewport`

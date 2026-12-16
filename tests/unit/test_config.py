@@ -1197,6 +1197,17 @@ def test_max_tool_turns_default():
     assert AppConfig().max_tool_turns == 30
 
 
+def test_doomloop_repeat_limit_default():
+    from freecad_ai.config import AppConfig
+    assert AppConfig().doomloop_repeat_limit == 3
+
+
+def test_doomloop_repeat_limit_roundtrip():
+    from freecad_ai.config import AppConfig
+    cfg = AppConfig(doomloop_repeat_limit=5)
+    assert AppConfig.from_dict(cfg.to_dict()).doomloop_repeat_limit == 5
+
+
 def test_dangerous_skip_safety_default():
     from freecad_ai.config import AppConfig
     assert AppConfig().dangerous_skip_safety is False

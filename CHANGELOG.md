@@ -9,13 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Doom-loop guard.** The tool loop now fingerprints every
+  `(tool_name, arguments)` call and stops a model that repeats the same call
+  with no successful document mutation: the first repeat is answered with a
+  warning notice carrying the previous result instead of re-executing, and
+  the third occurrence stops the loop with a visible message. The limit is
+  configurable as `doomloop_repeat_limit` (default 3) under Settings →
+  Behavior. Successful mutating tools reset the history.
+
+- **Runtime consistency warnings.** A send now warns when the running
+  FreeCAD session loaded package code older than the files on disk (restart
+  required after `git pull`) and when a skill's declared `requires-tools`
+  (e.g. `technical-drawing` → `export_drawing`) is missing from the loaded
+  registry — the mixed-version state that previously left the model chasing
+  a tool it could not call.
+
 - **Native TechDraw drawing export (`export_drawing`).** Create a real
   `TechDraw::DrawPage` with a `DrawSVGTemplate` and projected views, then
-  export SVG/PDF through `TechDrawGui.exportPageAsSvg/Pdf`. Template
+  export SVG/PDF through `TechDrawGui.exportPageAsSvg/Pdf`. `objects` is
+  required and explicit (no implicit all-visible export). Template
   metadata can be overridden via `title_block`. The tool refuses to run in
   the console binary with an actionable message instead of silently
   rendering a malformed sheet from view geometry; the prompt and the new
-  `technical-drawing` skill forbid that fallback.
+  `technical-drawing` skill forbid that fallback. A real GUI integration
+  test exercises the TechDraw path under xvfb.
 
 - **`search_freecad_api` tool.** The model writes raw FreeCAD Python for
   workbenches no structured tool covers (Arch/BIM, Draft, FEM). It now

@@ -47,7 +47,8 @@ def test_group_boxes_in_order(page):
 
 def test_the_limits_live_in_limits(page):
     for w in (page.max_tokens_spin, page.context_window_spin,
-              page.max_tool_turns_spin, page.execution_timeout_spin):
+              page.max_tool_turns_spin, page.doomloop_repeat_limit_spin,
+              page.execution_timeout_spin):
         assert _group_of(w) == "Limits"
 
 
@@ -75,13 +76,17 @@ def test_limits_load_and_apply(page):
     cfg = AppConfig()
     cfg.max_tokens, cfg.context_window = 65536, 200000
     cfg.max_tool_turns, cfg.execution_timeout = 0, 120
+    cfg.doomloop_repeat_limit = 4
     page.load(cfg)
     assert page.max_tokens_spin.value() == 65536
     assert page.max_tool_turns_spin.value() == 0
+    assert page.doomloop_repeat_limit_spin.value() == 4
     page.execution_timeout_spin.setValue(90)
+    page.doomloop_repeat_limit_spin.setValue(5)
     target = AppConfig()
     page.apply_to(target)
     assert target.execution_timeout == 90
+    assert target.doomloop_repeat_limit == 5
     assert target.max_tokens == AppConfig().max_tokens   # untouched
 
 
