@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Native TechDraw drawing export (`export_drawing`).** Create a real
+  `TechDraw::DrawPage` with a `DrawSVGTemplate` and projected views, then
+  export SVG/PDF through `TechDrawGui.exportPageAsSvg/Pdf`. Template
+  metadata can be overridden via `title_block`. The tool refuses to run in
+  the console binary with an actionable message instead of silently
+  rendering a malformed sheet from view geometry; the prompt and the new
+  `technical-drawing` skill forbid that fallback.
+
 - **`search_freecad_api` tool.** The model writes raw FreeCAD Python for
   workbenches no structured tool covers (Arch/BIM, Draft, FEM). It now
   searches the Python sources shipped with the running FreeCAD for the
