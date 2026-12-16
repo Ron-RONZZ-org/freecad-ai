@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Native TechDraw drawing export (`export_drawing`).** Create a real
+  `TechDraw::DrawPage` with a `DrawSVGTemplate` and projected views, then
+  export SVG/PDF through `TechDrawGui.exportPageAsSvg/Pdf`. Template
+  metadata can be overridden via `title_block`. The tool refuses to run in
+  the console binary with an actionable message instead of silently
+  rendering a malformed sheet from view geometry; the prompt and the new
+  `technical-drawing` skill forbid that fallback.
+
 - **`search_freecad_api` tool.** The model writes raw FreeCAD Python for
   workbenches no structured tool covers (Arch/BIM, Draft, FEM). It now
   searches the Python sources shipped with the running FreeCAD for the
@@ -18,6 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   cached for the session.
 
 ### Changed
+
+- **Chat UI: markdown, wrapping, expandable blocks and copy.** Messages are
+  always rendered as separate blocks (the AI bubble no longer merges onto the
+  user line), markdown (headings, lists, links, quotes, code) is rendered
+  during streaming and on re-render, long lines/code wrap in the dock, and
+  streaming bubbles use the active FreeCAD theme. Thinking and tool outputs
+  expand/collapse on click, every message has a two-square copy icon, and
+  streaming/rerender preserve the scroll position unless the view was already
+  at the bottom.
 
 - **The model can see the viewport after a change.** The chat forwards
   images a tool returns (`capture_viewport`) into the next model turn, and
