@@ -689,15 +689,27 @@ def write_document_copy(doc, path: str) -> bool:
     return True
 
 
+def _gui_modified(doc) -> bool:
+    """Whether the GUI document reports unsaved changes (False without GUI)."""
+    try:
+        import FreeCADGui as Gui
+        name = getattr(doc, "Name", getattr(doc, "Label", ""))
+        gdoc = Gui.getDocument(name)
+        return bool(getattr(gdoc, "Modified", False)) if gdoc else False
+    except Exception:
+        return False
+
+
 def _sandbox_document_copy(doc) -> str | None:
     """Write a throwaway copy of *doc* for the headless pre-check.
 
-    A document saved to disk is copied as a file (cheap, and it is exactly the
-    bytes the live session opened). A document that was never saved has no
-    file to copy — it is written out with ``write_document_copy`` so the
-    pre-check tests the *real* document instead of silently skipping it (a
-    crash in generated code had no sandbox to catch it precisely because the
-    document had never been saved).
+    An unchanged document saved to disk is copied as a file (cheap, and it is
+    exactly the bytes the live session opened). A document with unsaved
+    changes is written out with ``write_document_copy`` so the pre-check sees
+    the live state — copying the stale on-disk file made every later
+    ``execute_code`` fail to find objects created in the live session. A
+    document that was never saved has no file to copy either, so it takes the
+    same ``write_document_copy`` path.
 
     Raises whatever the copy raises: a pre-check that cannot see the document
     must fail loudly rather than pass by default.
@@ -705,7 +717,7 @@ def _sandbox_document_copy(doc) -> str | None:
     if doc is None:
         return None
     filename = getattr(doc, "FileName", "") or ""
-    if filename and os.path.isfile(filename):
+    if filename and os.path.isfile(filename) and not _gui_modified(doc):
         fd, path = tempfile.mkstemp(suffix=".FCStd")
         os.close(fd)
         shutil.copy2(filename, path)

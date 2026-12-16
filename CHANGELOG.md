@@ -79,6 +79,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Doom-loop guard stays armed across read-only `execute_code` calls.** A
+  snippet that only prints succeeds like a mutating tool did, and its success
+  reset the repeat history, so identical repeated snippets were never caught.
+  Only dedicated mutating tools (`create_primitive`, a boolean feature, …)
+  reset the guard now; `execute_code`, `execute_code_headless` and `run_macro`
+  do not.
+- **`execute_code`'s headless pre-check sees unsaved edits.** A saved document
+  with live unsaved changes was copied from its stale on-disk file, so objects
+  created in the session were missing in the sandbox and follow-up snippets
+  failed to find them. The pre-check now writes a `saveCopy` of the live
+  document when the GUI reports it modified.
 - **Tool-result images were discarded in the chat tool loop.**
   `capture_viewport` returned a base64 PNG in `ToolResult.images`, but the
   in-app loop forwarded only text (the MCP server path was unaffected), so

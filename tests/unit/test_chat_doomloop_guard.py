@@ -56,9 +56,9 @@ class TestWorkerStopsDoomloop:
         from freecad_ai.ui.chat_widget import _LLMWorker
         worker, execute = self._worker(tool_output="ok")
         rounds = [
-            [call("c1", "execute_code", code="1"), DONE],
-            [call("c2", "execute_code", code="1"), DONE],
-            [call("c3", "execute_code", code="1"), DONE],
+            [call("c1", "undo"), DONE],
+            [call("c2", "undo"), DONE],
+            [call("c3", "undo"), DONE],
             [text("Done."), DONE],
         ]
         client = ScriptedClient(rounds)
@@ -66,3 +66,19 @@ class TestWorkerStopsDoomloop:
 
         assert execute.call_count == 3
         assert "Doomloop guard" not in worker._full_response
+
+    def test_successful_readonly_execute_code_does_not_reset_guard(self):
+        """A printing snippet succeeds too; identical repeats must still trip."""
+        from freecad_ai.ui.chat_widget import _LLMWorker
+        worker, execute = self._worker(tool_output="same output")
+        rounds = [
+            [call("c1", "execute_code", code="print('x')"), DONE],
+            [call("c2", "execute_code", code="print('x')"), DONE],
+            [call("c3", "execute_code", code="print('x')"), DONE],
+        ]
+        client = ScriptedClient(rounds)
+        _LLMWorker._tool_loop(worker, OneClientWalker(client))  # type: ignore[arg-type]
+
+        assert execute.call_count == 1
+        assert "DOOMLOOP GUARD" in worker._tool_results[1]["results"][0]["content"]
+        assert "Stopped: repeated identical tool call `execute_code`" in worker._full_response

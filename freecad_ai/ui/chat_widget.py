@@ -728,7 +728,13 @@ class _LLMWorker(QThread):
                     category = definition.category if definition is not None else "general"
                     if is_mutating_tool(tc.name, category):
                         mutated = True
-                        call_mutated = bool(success)
+                        # execute_code / run_macro are "mutating" only potentially:
+                        # a read-only snippet succeeds too and must not clear the
+                        # guard, or an identical-call loop never trips it. Only a
+                        # dedicated tool that definitely mutated the document
+                        # resets the history.
+                        call_mutated = bool(success) and tc.name not in (
+                            "execute_code", "execute_code_headless", "run_macro")
                 for image in result.get("images") or []:
                     try:
                         turn_images.append(to_content_block(image))

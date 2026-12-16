@@ -765,6 +765,26 @@ class TestSandboxDocumentCopy:
             if copy:
                 os.unlink(copy)
 
+    def test_modified_saved_document_is_written_from_live_state(
+            self, tmp_path, monkeypatch):
+        import sys
+        from types import ModuleType, SimpleNamespace
+
+        source = tmp_path / "part.FCStd"
+        source.write_text("<FCStd/>")
+        doc = _FakeDocWithSaveCopy(str(source), "part")
+        fake_gui = ModuleType("FreeCADGui")
+        fake_gui.getDocument = lambda name: SimpleNamespace(Modified=True)
+        monkeypatch.setitem(sys.modules, "FreeCADGui", fake_gui)
+        copy = executor._sandbox_document_copy(doc)
+        try:
+            assert copy and os.path.isfile(copy)
+            assert doc.saved_paths == [copy]  # saved live state, not disk copy
+            assert doc.FileName == str(source)
+        finally:
+            if copy:
+                os.unlink(copy)
+
     def test_no_document_means_no_copy(self):
         assert executor._sandbox_document_copy(None) is None
 
