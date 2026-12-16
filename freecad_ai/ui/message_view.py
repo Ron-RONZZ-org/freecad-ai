@@ -5,6 +5,7 @@ into HTML suitable for display in a QTextBrowser.
 """
 
 import base64
+import hashlib
 import html
 import re
 
@@ -27,6 +28,19 @@ BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 
 # Match *italic*
 ITALIC_RE = re.compile(r"\*(.+?)\*")
+
+# Match ~~strike~~
+STRIKE_RE = re.compile(r"~~(.+?)~~")
+
+# Match [label](https://...) or [label](mailto:...)
+LINK_RE = re.compile(r"\[([^\]]+)\]\(((?:https?://|mailto:)[^\s)]+)\)")
+
+# Block-level markdown patterns
+HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
+UL_RE = re.compile(r"^\s*[-*+]\s+(.*)$")
+OL_RE = re.compile(r"^\s*\d+[.)]\s+(.*)$")
+QUOTE_RE = re.compile(r"^\s*>\s?(.*)$")
+HR_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
 
 _CACHED_THEME_NAME = None
 _CACHED_THEME_COLORS = None
@@ -233,17 +247,36 @@ def get_chat_display_stylesheet() -> str:
     )
 
 
-def render_message(role: str, content) -> str:
+def _message_copy_text(content) -> str:
+    """Plain text copied by the per-message copy button."""
+    if isinstance(content, list):
+        return "\n".join(
+            block.get("text", "") for block in content
+            if isinstance(block, dict) and block.get("type") == "text")
+    return "" if content is None else str(content)
+
+
+def _thinking_key(thinking_text: str) -> str:
+    digest = hashlib.sha1(thinking_text.encode("utf-8")).hexdigest()[:12]
+    return f"think:{digest}"
+
+
+def render_message(role: str, content, *, reasoning_content: str | None = None,
+                   expanded_blocks=None, expand_thinking: bool = False) -> str:
     """Render a single chat message as an HTML block.
 
     Args:
         role: "user", "assistant", or "system"
         content: The message text (str) or list of content blocks
+        reasoning_content: Optional stored reasoning for an assistant message
+        expanded_blocks: Set of toggled-open keys (thinking / tool blocks)
+        expand_thinking: Force thinking blocks open (live streaming view)
 
     Returns:
         HTML string for insertion into QTextBrowser
     """
     colors = _get_theme_colors()
+    expanded_blocks = expanded_blocks or set()
 
     if role == "user":
         label = translate("MessageView", "You")
@@ -259,16 +292,38 @@ def render_message(role: str, content) -> str:
         label_color = colors["system_label"]
 
     if isinstance(content, list):
-        formatted_content = _format_content_blocks(content)
+        formatted_content = _format_content_blocks(
+            content, expanded_blocks, expand_thinking)
     else:
-        formatted_content = _format_content(content)
+        formatted_content = _format_content(
+            content or "", expanded_blocks, expand_thinking)
 
+    thinking_html = ""
+    if reasoning_content:
+        key = _thinking_key(reasoning_content)
+        thinking_html = _render_thinking_block(
+            reasoning_content,
+            expanded=expand_thinking or key in expanded_blocks,
+            key=key)
+
+    copy_text = _message_copy_text(content)
+    copy_icon = ""
+    if copy_text.strip():
+        encoded = base64.b64encode(copy_text.encode("utf-8")).decode("ascii")
+        copy_icon = (
+            f' <a href="copymsg:{encoded}" '
+            f'title="{translate("MessageView", "Copy message")}" '
+            f'style="text-decoration: none; color: {label_color}; '
+            f'font-weight: normal; font-size: 12px;">&#x29C9;</a>'
+        )
+
+    body = thinking_html + formatted_content
     return (
-        f'<div style="margin: 8px 0; padding: 8px 12px; '
+        f'<div style="margin: 12px 0; padding: 8px 12px; '
         f'background-color: {bg_color}; border-radius: 6px;">'
         f'<div style="font-weight: bold; color: {label_color}; '
-        f'margin-bottom: 4px;">{label}</div>'
-        f'<div style="white-space: pre-wrap;">{formatted_content}</div>'
+        f'margin-bottom: 4px;">{label}{copy_icon}</div>'
+        f'<div style="white-space: normal;">{body}</div>'
         f'</div>'
     )
 
@@ -282,18 +337,25 @@ def render_code_block(code: str, language: str = "python") -> str:
         f'border: 1px solid {colors["code_border"]}; border-radius: 4px; padding: 2px 0;">'
         f'<div style="padding: 2px 8px; font-size: 11px; color: {colors["code_lang"]}; '
         f'background-color: {colors["code_lang_bg"]};">{language}</div>'
-        f'<pre style="margin: 0; padding: 8px; color: {colors["code_text"]}; '
-        f'font-family: monospace; font-size: 13px; overflow-x: auto;">'
-        f'{escaped}</pre></div>'
+        f'<div style="margin: 0; padding: 8px; color: {colors["code_text"]}; '
+        f'font-family: monospace; font-size: 13px; white-space: pre-wrap;">'
+        f'{escaped}</div></div>'
     )
 
 
-def render_plan_buttons(code: str, allow_execute: bool = True) -> str:
+def render_plan_buttons(code: str, allow_execute: bool = True,
+                        replay_ref=None) -> str:
     """Render the Plan-mode Execute/Copy buttons for a code block.
 
     ``allow_execute=False`` withholds Execute for a truncated block: a script cut
     off mid-expression would raise a SyntaxError or leave half-built geometry, so
     the user gets Copy only (issue #50).
+
+    ``replay_ref`` is ``(message_index, block_index)`` naming the snippet this
+    row belongs to. It adds a Replay link that re-runs every snippet up to this
+    one — the recovery path for a session that died before a save. The reference
+    is resolved against the transcript at click time, so the anchor stays small
+    however large the scripts are.
     """
     encoded = base64.b64encode(code.encode()).decode()
     buttons = []
@@ -303,6 +365,16 @@ def render_plan_buttons(code: str, allow_execute: bool = True) -> str:
             f'background-color: #2e7d32; color: white; padding: 3px 12px; '
             f'border-radius: 3px; font-size: 12px; margin-right: 6px;">'
             f'{translate("ChatDockWidget", "Execute")}</a> '
+        )
+    if replay_ref is not None and allow_execute:
+        message_index, block_index = replay_ref
+        buttons.append(
+            f'<a href="replay:{message_index}:{block_index}" '
+            f'title="{translate("ChatDockWidget", "Replay every snippet up to this one")}" '
+            f'style="text-decoration: none; '
+            f'background-color: #1565c0; color: white; padding: 3px 12px; '
+            f'border-radius: 3px; font-size: 12px; margin-right: 6px;">'
+            f'{translate("ChatDockWidget", "Replay")}</a> '
         )
     buttons.append(
         f'<a href="copy:{encoded}" style="text-decoration: none; '
@@ -360,17 +432,19 @@ def render_execution_result(success: bool, stdout: str, stderr: str) -> str:
     if stdout.strip():
         escaped_out = html.escape(stdout.strip())
         parts.append(
-            f'<pre style="margin: 4px 0 0 0; padding: 4px 8px; '
+            f'<div style="margin: 4px 0 0 0; padding: 4px 8px; '
             f'background-color: {colors["stdout_bg"]}; font-size: 12px; '
-            f'font-family: monospace; color: {colors["stdout_text"]};">{escaped_out}</pre>'
+            f'font-family: monospace; white-space: pre-wrap; '
+            f'color: {colors["stdout_text"]};">{escaped_out}</div>'
         )
 
     if stderr.strip():
         escaped_err = html.escape(stderr.strip())
         parts.append(
-            f'<pre style="margin: 4px 0 0 0; padding: 4px 8px; '
+            f'<div style="margin: 4px 0 0 0; padding: 4px 8px; '
             f'background-color: {colors["stderr_bg"]}; font-size: 12px; '
-            f'font-family: monospace; color: {colors["stderr_text"]};">{escaped_err}</pre>'
+            f'font-family: monospace; white-space: pre-wrap; '
+            f'color: {colors["stderr_text"]};">{escaped_err}</div>'
         )
 
     parts.append('</div>')
@@ -378,7 +452,8 @@ def render_execution_result(success: bool, stdout: str, stderr: str) -> str:
 
 
 def render_tool_call(tool_name: str, call_id: str, started: bool = True,
-                     success: bool = True, output: str = "") -> str:
+                     success: bool = True, output: str = "",
+                     expanded: bool = False) -> str:
     """Render a tool call indicator in the chat.
 
     Args:
@@ -387,8 +462,10 @@ def render_tool_call(tool_name: str, call_id: str, started: bool = True,
         started: True for "calling..." state, False for completed
         success: Whether the tool call succeeded (only used when started=False)
         output: Tool result output (only used when started=False)
+        expanded: Show the full output under the header
     """
     colors = _get_theme_colors()
+    key = f"tool:{call_id}"
 
     if started:
         calling_text = translate("MessageView", "Calling {}...").format(
@@ -421,15 +498,21 @@ def render_tool_call(tool_name: str, call_id: str, started: bool = True,
         ]
 
         if output:
-            escaped_output = html.escape(output.strip())
-            # Truncate very long output
-            if len(escaped_output) > 500:
-                escaped_output = escaped_output[:500] + "..."
+            arrow = "&#9662;" if expanded else "&#9656;"
             parts.append(
-                f'<pre style="margin: 4px 0 0 0; padding: 4px 8px; '
-                f'background-color: {colors["tool_output_bg"]}; font-size: 11px; '
-                f'font-family: monospace; color: {colors["stdout_text"]};">{escaped_output}</pre>'
+                f' <a href="toggle:{html.escape(key, quote=True)}" '
+                f'title="{translate("MessageView", "Show/hide tool output")}" '
+                f'style="text-decoration: none; color: {colors["code_text"]}; '
+                f'font-size: 11px;">{arrow}</a>'
             )
+            if expanded:
+                escaped_output = html.escape(output.strip())
+                parts.append(
+                    f'<div style="margin: 4px 0 0 0; padding: 4px 8px; '
+                    f'background-color: {colors["tool_output_bg"]}; font-size: 11px; '
+                    f'font-family: monospace; white-space: pre-wrap; '
+                    f'color: {colors["stdout_text"]};">{escaped_output}</div>'
+                )
 
         parts.append('</div>')
         return "".join(parts)
@@ -505,32 +588,39 @@ def render_tool_summary(timeline: list[dict]) -> str:
     )
 
 
-def _render_thinking_block(thinking_text: str) -> str:
-    """Render a <think> block as a dimmed, collapsible-style block."""
+def _render_thinking_block(thinking_text: str, expanded: bool = False,
+                           key: str | None = None) -> str:
+    """Render a <think> block as a dimmed, expandable block."""
     colors = _get_theme_colors()
-
     escaped = html.escape(thinking_text.strip())
-    # Truncate very long thinking
-    if len(escaped) > 2000:
-        escaped = escaped[:2000] + "..."
-    return (
+    key = key or _thinking_key(thinking_text)
+    arrow = "&#9662;" if expanded else "&#9656;"
+    parts = [
         f'<div style="margin: 4px 0; padding: 4px 8px; '
         f'background-color: {colors["thinking_bg"]}; '
         f'border-left: 2px solid {colors["thinking_border"]}; '
         f'font-size: 11px; color: {colors["thinking_text"]}; font-style: italic;">'
-        f'<span style="color: {colors["thinking_label"]};">{{label}}</span><br>'
-        '{text}</div>'.format(
-            label=translate("MessageView", "Thinking"),
-            text=escaped)
-    )
+        f'<span style="color: {colors["thinking_label"]};">'
+        f'{translate("MessageView", "Thinking")}</span> '
+        f'<a href="toggle:{html.escape(key, quote=True)}" '
+        f'title="{translate("MessageView", "Show/hide thinking")}" '
+        f'style="text-decoration: none; color: {colors["thinking_label"]};">{arrow}</a>'
+    ]
+    if expanded:
+        parts.append(
+            f'<div style="margin-top: 2px; white-space: pre-wrap;">{escaped}</div>')
+    parts.append('</div>')
+    return "".join(parts)
 
 
-def _format_content_blocks(blocks: list) -> str:
+def _format_content_blocks(blocks: list, expanded_blocks=None,
+                           expand_thinking: bool = False) -> str:
     """Convert a list of content blocks (text + images) to HTML."""
     parts = []
     for i, block in enumerate(blocks):
         if block.get("type") == "text":
-            parts.append(_format_content(block["text"]))
+            parts.append(_format_content(
+                block["text"], expanded_blocks, expand_thinking))
         elif block.get("type") == "image":
             data_uri = f"data:{block['media_type']};base64,{block['data']}"
             parts.append(
@@ -543,9 +633,10 @@ def _format_content_blocks(blocks: list) -> str:
     return "".join(parts)
 
 
-def _format_content(text: str) -> str:
-    """Convert markdown-ish text to HTML, handling code blocks and think blocks."""
-    # First strip <think> blocks
+def _format_content(text: str, expanded_blocks=None,
+                    expand_thinking: bool = False) -> str:
+    """Convert markdown text to HTML (code, think, headings, lists, links)."""
+    expanded_blocks = expanded_blocks or set()
     parts = []
     last_end = 0
 
@@ -565,14 +656,18 @@ def _format_content(text: str) -> str:
         # Process text before this block
         before = text[last_end:match.start()]
         if before:
-            parts.append(_format_inline(html.escape(before)))
+            parts.append(_format_markdown_text(before))
 
         if match_type == "code":
             language = match.group(1) or "python"
             code = match.group(2)
             parts.append(render_code_block(code, language))
         elif match_type == "think":
-            parts.append(_render_thinking_block(match.group(1)))
+            think_text = match.group(1)
+            key = _thinking_key(think_text)
+            parts.append(_render_thinking_block(
+                think_text, expanded=expand_thinking or key in expanded_blocks,
+                key=key))
 
         last_end = match.end()
 
@@ -585,16 +680,90 @@ def _format_content(text: str) -> str:
         if truncated:
             before = remaining[:truncated.start()]
             if before:
-                parts.append(_format_inline(html.escape(before)))
+                parts.append(_format_markdown_text(before))
             parts.append(render_code_block(truncated.group(2), truncated.group(1) or "python"))
         else:
-            parts.append(_format_inline(html.escape(remaining)))
+            parts.append(_format_markdown_text(remaining))
 
     return "".join(parts)
 
 
+def _format_markdown_text(text: str) -> str:
+    """Render prose markdown blocks to Qt rich-text HTML."""
+    colors = _get_theme_colors()
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out = []
+    i = 0
+    heading_sizes = {1: 18, 2: 16, 3: 14, 4: 13, 5: 12, 6: 11}
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped:
+            out.append("<br>")
+            i += 1
+            continue
+        if HR_RE.match(stripped):
+            out.append("<hr><br>")
+            i += 1
+            continue
+        heading = HEADING_RE.match(stripped)
+        if heading:
+            size = heading_sizes[len(heading.group(1))]
+            out.append(
+                f'<div style="font-size: {size}px; font-weight: bold; '
+                f'margin: 6px 0 2px 0;">'
+                f'{_format_inline(html.escape(heading.group(2)))}</div><br>')
+            i += 1
+            continue
+        ul = UL_RE.match(line)
+        if ul:
+            out.append('<ul style="margin: 2px 0;">')
+            while i < len(lines):
+                ul = UL_RE.match(lines[i])
+                if not ul:
+                    break
+                out.append(
+                    f'<li>{_format_inline(html.escape(ul.group(1)))}</li>')
+                i += 1
+            out.append('</ul><br>')
+            continue
+        ol = OL_RE.match(line)
+        if ol:
+            out.append('<ol style="margin: 2px 0;">')
+            while i < len(lines):
+                ol = OL_RE.match(lines[i])
+                if not ol:
+                    break
+                out.append(
+                    f'<li>{_format_inline(html.escape(ol.group(1)))}</li>')
+                i += 1
+            out.append('</ol><br>')
+            continue
+        quote = QUOTE_RE.match(line)
+        if quote:
+            quoted = []
+            while i < len(lines):
+                quote = QUOTE_RE.match(lines[i])
+                if not quote:
+                    break
+                quoted.append(_format_inline(html.escape(quote.group(1))))
+                i += 1
+            out.append(
+                f'<div style="margin: 4px 0; padding-left: 8px; '
+                f'border-left: 3px solid {colors["code_border"]}; '
+                f'color: {colors["code_text"]};">'
+                + "<br>".join(quoted) + "</div><br>")
+            continue
+        out.append(_format_inline(html.escape(line)))
+        out.append("<br>")
+        i += 1
+    while out and out[-1] == "<br>":
+        out.pop()
+    return "".join(out)
+
+
 def _format_inline(text: str) -> str:
-    """Apply inline formatting (bold, italic, inline code) to already-escaped HTML text."""
+    """Apply inline formatting to already-escaped HTML text."""
     colors = _get_theme_colors()
 
     # Inline code
@@ -606,6 +775,15 @@ def _format_inline(text: str) -> str:
         ),
         text
     )
+    # Links (only http/https/mailto — never javascript:/file:)
+    def _link(match):
+        label = match.group(1)
+        url = match.group(2)
+        return (f'<a href="{url}" style="color: {colors["user_label"]};">'
+                f'{label}</a>')
+    text = LINK_RE.sub(_link, text)
+    # Strikethrough
+    text = STRIKE_RE.sub(r"<s>\1</s>", text)
     # Bold
     text = BOLD_RE.sub(r"<b>\1</b>", text)
     # Italic

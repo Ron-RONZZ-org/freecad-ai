@@ -8,7 +8,7 @@ An AI-powered assistant workbench for FreeCAD that generates and executes Python
 
 - **Chat interface** — dock widget with streaming LLM responses
 - **Plan / Act modes** — review code before execution (Plan) or auto-execute (Act)
-- **Tool calling** — 50 structured FreeCAD operations (Act mode) for safer, more reliable modeling
+- **Tool calling** — 51 structured FreeCAD operations (Act mode) for safer, more reliable modeling
 - **Tool reranking** — optional keyword or LLM-based filter sends only the top-N most relevant tools to the LLM per turn, saving prompt tokens when many tools + MCP servers are registered
 - **Skills** — reusable instruction sets the model invokes autonomously or via `/command` (enclosure, gear, fastener holes, sketch-from-image, etc.)
 - **Skill optimizer** — automatically improve skill instructions via iterative test-evaluate-modify loop (`/optimize-skill`)
@@ -249,6 +249,12 @@ The checkbox is tristate: partially checked = auto-detect by model name (Gemma m
 
 Type a request like *"Create a box 50mm x 30mm x 20mm"*. The AI generates Python code and displays it for review. Click **Execute** to run it, **Check** to run the sandbox validation (catches FreeCAD C++-console errors and invalid shapes without touching the live document), or **Fix with AI** to loop the code plus a prompt back to the LLM for correction. **Copy** copies to clipboard.
 
+**Replay** re-runs every Python snippet from the conversation up to the block it sits under, in transcript order. It is the recovery path for a session that died before you saved: the transcript is written after every exchange, so the code that built the model survives the crash. The whole batch is pre-checked in a headless FreeCAD first — generated code that aborts FreeCAD (an OCC abort kills the process) is caught before it can take the live session down — and the snippets then run one at a time, stopping at the first failure.
+
+### Recovering a crashed session
+
+FreeCAD AI writes a recovery snapshot of the active document before every code execution, to `<FreeCADAI dir>/backups/`. This includes a document that has **never been saved**: it is exactly the document a crash loses outright, so it is written out with `saveCopy` (the live document's `FileName` and `Label` are left alone). Restore one with the **Restore from Backup** command — it always opens a *copy*, never overwrites your document. Snapshots are bounded by `max_backups` / `max_retention_age_days` in Settings → Behavior.
+
 ### Act Mode
 
 Same workflow, but with two execution paths:
@@ -302,6 +308,7 @@ Tool calling is enabled by default. Disable it by setting `enable_tools: false` 
 | `edit_spreadsheet` | Change, add or remove spreadsheet cells by alias or address |
 | `delete_object` | Delete an object (a Body with its features); refuses while other objects still use it |
 | `export_model` | Export to STL, STEP, or IGES |
+| `export_drawing` | Native TechDraw A4/drawing sheet export to SVG or PDF (explicit objects; GUI only) |
 | `execute_code` | Fallback: run arbitrary Python |
 | `undo` | Undo last N operations, or undo until a named transaction |
 | `redo` | Redo previously undone operations |

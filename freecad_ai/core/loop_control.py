@@ -1,4 +1,11 @@
-"""Pure decision helper for the agentic tool loop bound."""
+"""Pure decision helpers for the agentic tool loop."""
+
+import hashlib
+import json
+from dataclasses import dataclass
+
+
+DEFAULT_DOOMPLOOP_REPEAT_LIMIT = 3
 
 
 def should_continue_loop(max_turns: int, turn: int, interrupted: bool) -> bool:
@@ -64,3 +71,102 @@ def reasoning_to_persist(turn_thinking: str | None, strip_thinking: bool,
     if not (preserve_history or optimize_caching):
         return ""
     return turn_thinking or ""
+
+
+def canonical_tool_fingerprint(tool_name: str, arguments) -> str:
+    """Stable key for one tool call (same name + same arguments)."""
+    try:
+        rendered = json.dumps(
+            arguments, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, default=str,
+        )
+    except (TypeError, ValueError):
+        rendered = repr(arguments)
+    digest = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
+    return f"{tool_name}:{digest}"
+
+
+@dataclass(frozen=True)
+class LoopGuardDecision:
+    """What the guard decided about one tool call before execution."""
+
+    kind: str  # "allow", "warn" or "stop"
+    tool_name: str = ""
+    repeat_count: int = 0
+    message: str = ""
+
+
+class ToolLoopGuard:
+    """Stop a model that keeps repeating the same tool call without progress.
+
+    Counts identical ``(tool_name, arguments)`` occurrences while no
+    successful mutating tool has run. The first occurrence is allowed; a
+    repeat returns ``warn`` (the caller skips execution and returns a notice
+    with the previous result); hitting the repeat limit returns ``stop``.
+    Any successful mutating tool clears the history, so legitimate repeated
+    read-only calls after a model change still work.
+    """
+
+    def __init__(self, repeat_limit: int = DEFAULT_DOOMPLOOP_REPEAT_LIMIT,
+                 max_entries: int = 20):
+        if repeat_limit < 2:
+            raise ValueError("repeat_limit must be at least 2")
+        self._limit = repeat_limit
+        self._max_entries = max_entries
+        self._counts: dict[str, int] = {}
+        self._results: dict[str, str] = {}
+
+    @property
+    def repeat_limit(self) -> int:
+        return self._limit
+
+    def reset(self) -> None:
+        self._counts.clear()
+        self._results.clear()
+
+    def check(self, tool_name: str, arguments) -> LoopGuardDecision:
+        """Decide before executing ``tool_name(arguments)``."""
+        key = canonical_tool_fingerprint(tool_name, arguments)
+        count = self._counts.get(key, 0) + 1
+        if count == 1:
+            return LoopGuardDecision("allow", tool_name, count)
+        self._counts[key] = count
+        if count >= self._limit:
+            return LoopGuardDecision(
+                "stop", tool_name, count,
+                f"identical call to `{tool_name}` repeated {count} times "
+                "with no document change — possible doom loop",
+            )
+        previous = self._results.get(key, "")
+        return LoopGuardDecision(
+            "warn", tool_name, count, self._notice(tool_name, count, previous))
+
+    def record(self, tool_name: str, arguments, result_text: str,
+               success: bool, mutated: bool) -> None:
+        """Record the outcome of an allowed call."""
+        if mutated and success:
+            self.reset()
+            return
+        key = canonical_tool_fingerprint(tool_name, arguments)
+        if key not in self._counts:
+            self._counts[key] = 1
+        self._results[key] = result_text or ""
+        # Keep only the newest entries so a long legitimate conversation
+        # does not grow the guard without bound.
+        while len(self._counts) > self._max_entries:
+            oldest = next(iter(self._counts))
+            self._counts.pop(oldest, None)
+            self._results.pop(oldest, None)
+
+    @staticmethod
+    def _notice(tool_name: str, count: int, previous_result: str) -> str:
+        previous = (previous_result or "").strip()
+        if len(previous) > 1000:
+            previous = previous[:1000] + "\n…(truncated)"
+        return (
+            f"DOOMLOOP GUARD: `{tool_name}` was already called with the same "
+            f"arguments ({count} identical calls, no document change). Do not "
+            "repeat it — use the previous result below, change approach, use "
+            "another tool, or ask the user for guidance.\n"
+            f"Previous result:\n{previous}"
+        )

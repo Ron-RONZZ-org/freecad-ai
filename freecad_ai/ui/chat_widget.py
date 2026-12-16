@@ -42,9 +42,14 @@ from ..config import (LOGS_DIR, add_config_listener, compaction_threshold,
 from ..core.conversation import Conversation
 from ..core.executor import extract_code_blocks, extract_truncated_block, execute_code
 from ..core.loop_control import (
-    reasoning_to_persist, resolve_turn_outcome, should_continue_loop)
+    ToolLoopGuard, reasoning_to_persist, resolve_turn_outcome,
+    should_continue_loop)
 from ..core.input_history import InputHistory
 from ..core.references import reference_token, references_from_selection
+from ..core.replay import (
+    collect_snippets, describe_snippets, parse_ref, run_replay)
+from ..tools.registry import is_mutating_tool
+from ..utils.viewport import to_content_block
 from .message_view import (
     _get_theme_colors,
     get_chat_display_stylesheet,
@@ -79,10 +84,156 @@ def _keep_until_exit(thread):
     _KEEP_UNTIL_EXIT.append(thread)
 
 
+_STREAM_REFRESH_MS = 80
+
+
 def _render_note(text):
-    """A small grey display-only line, e.g. which profile answered."""
-    return ('<div style="color: #888; font-size: 9pt; margin: 2px 12px;">'
-            f'{_html_escape(text)}</div>')
+    """A small muted display-only line, e.g. which profile answered."""
+    colors = _get_theme_colors()
+    return (
+        f'<div style="color: {colors["thinking_text"]}; font-size: 9pt; '
+        f'margin: 2px 12px;">{_html_escape(text)}</div>'
+    )
+
+
+def _add_turn_note(widget, text: str):
+    """Append a display-only note to the current turn's reply."""
+    widget._turn_notes.append(text)
+    note_html = _render_note(text)
+    if getattr(widget, "_streaming_active", False):
+        widget._live_notes = getattr(widget, "_live_notes", [])
+        widget._live_notes.append(note_html)
+        _schedule_stream_refresh(widget)
+    else:
+        widget._append_html(note_html)
+
+
+def _capture_scroll(widget):
+    """Capture (at-bottom?, value) so appending does not yank a scrolled-up view."""
+    try:
+        bar = widget.chat_display.verticalScrollBar()
+        value = bar.value()
+        maximum = bar.maximum()
+        if not isinstance(value, int) or not isinstance(maximum, int):
+            return None
+        return (value >= maximum - 8, value)
+    except Exception:
+        return None
+
+
+def _restore_scroll(widget, state):
+    if state is None:
+        return
+    at_bottom, value = state
+    try:
+        bar = widget.chat_display.verticalScrollBar()
+        if at_bottom:
+            bar.setValue(bar.maximum())
+        else:
+            bar.setValue(min(value, bar.maximum()))
+    except Exception:
+        pass
+
+
+def _expanded_blocks(widget):
+    return getattr(widget, "_expanded_blocks", None) or set()
+
+
+def _render_live_turn(widget):
+    """Render the in-flight assistant turn with markdown + expandable blocks."""
+    expanded = _expanded_blocks(widget)
+    parts = [render_message(
+        "assistant",
+        getattr(widget, "_streaming_text", ""),
+        reasoning_content=getattr(widget, "_streaming_thinking", ""),
+        expanded_blocks=expanded,
+        expand_thinking=True,
+    )]
+    for call in getattr(widget, "_live_tool_calls", []):
+        parts.append(render_tool_call(
+            call["name"], call["id"],
+            started=call.get("started", True),
+            success=call.get("success", True),
+            output=call.get("output", ""),
+            expanded=f"tool:{call['id']}" in expanded,
+        ))
+    parts.extend(getattr(widget, "_live_notes", []))
+    return "".join(parts)
+
+
+def _begin_streaming_display(widget):
+    widget._streaming_active = True
+    widget._streaming_text = ""
+    widget._streaming_thinking = ""
+    widget._streaming_html = ""
+    widget._live_tool_calls = []
+    widget._live_notes = []
+    widget._in_thinking = False
+    chat = getattr(widget, "chat_display", None)
+    if chat is None:
+        append = getattr(widget, "_append_html", None)
+        if append:
+            append(_render_live_turn(widget))
+        return
+    state = _capture_scroll(widget)
+    cursor = chat.textCursor()
+    cursor.movePosition(QTextCursor.End)
+    if not cursor.atStart():
+        cursor.insertBlock()
+    widget._stream_start_block = chat.document().blockCount() - 1
+    cursor.insertHtml(_render_live_turn(widget))
+    chat.setTextCursor(cursor)
+    _restore_scroll(widget, state)
+
+
+def _refresh_streaming_display(widget):
+    """Replace only the in-flight turn's blocks, preserving scroll position."""
+    if not getattr(widget, "_streaming_active", False):
+        return
+    chat = getattr(widget, "chat_display", None)
+    if chat is None:
+        return
+    state = _capture_scroll(widget)
+    doc = chat.document()
+    block = doc.findBlockByNumber(
+        getattr(widget, "_stream_start_block", 0))
+    if not block.isValid():
+        return
+    cursor = QTextCursor(doc)
+    cursor.setPosition(block.position())
+    cursor.movePosition(QTextCursor.End, QTextCursor.KeepAnchor)
+    cursor.removeSelectedText()
+    cursor.insertHtml(_render_live_turn(widget))
+    chat.setTextCursor(cursor)
+    _restore_scroll(widget, state)
+
+
+def _schedule_stream_refresh(widget):
+    timer = getattr(widget, "_stream_timer", None)
+    if timer is not None:
+        timer.start()
+    else:
+        _refresh_streaming_display(widget)
+
+
+def _stop_streaming(widget, *, refresh=False):
+    timer = getattr(widget, "_stream_timer", None)
+    if timer is not None:
+        try:
+            timer.stop()
+        except Exception:
+            pass
+    if refresh and getattr(widget, "_streaming_active", False):
+        _refresh_streaming_display(widget)
+    widget._streaming_active = False
+
+
+def _clear_streaming(widget):
+    widget._streaming_text = ""
+    widget._streaming_thinking = ""
+    widget._streaming_html = ""
+    widget._live_tool_calls = []
+    widget._live_notes = []
 
 
 def _attach_turn_notes(messages, turn_start, notes):
@@ -269,6 +420,8 @@ class _LLMWorker(QThread):
         self._tool_result_wait = QtCore.QWaitCondition()
         self._pending_result = None
         self._max_tool_turns = get_config().max_tool_turns  # 0 = endless
+        self._doomloop_repeat_limit = max(
+            2, int(getattr(get_config(), "doomloop_repeat_limit", 3)))
         self._strip_thinking = False  # resolved per client in _apply_client
         self._optimize_caching = False
         self._preserve_reasoning = True
@@ -435,6 +588,8 @@ class _LLMWorker(QThread):
     def _tool_loop(self, walker):
         """Agentic loop: stream -> execute tools -> feed results -> repeat."""
         turn = 0
+        guard = ToolLoopGuard(
+            repeat_limit=getattr(self, "_doomloop_repeat_limit", 3))
         while should_continue_loop(self._max_tool_turns, turn, self.isInterruptionRequested()):
             text_parts = []
             thinking_parts = []
@@ -518,30 +673,68 @@ class _LLMWorker(QThread):
             # thread via QtMainThreadToolExecutor) and tools registered with
             # main_thread=False (execute_code_headless, #114).
             results = []
-            for tc in tool_calls:
-                # Pre-tool-use hook
-                from ..hooks import fire_hook as _fire_hook
-                hook_result = _fire_hook("pre_tool_use", {
-                    "tool_name": tc.name,
-                    "arguments": tc.arguments,
-                    "turn": turn,
-                })
+            turn_images = []
+            mutated = False
+            guard_stop = None
+            for tc_index, tc in enumerate(tool_calls):
+                decision = guard.check(tc.name, tc.arguments)
+                if decision.kind == "stop":
+                    guard_stop = decision
+                    stop_text = f"Error: Doomloop guard stopped: {decision.message}"
+                    for remaining in tool_calls[tc_index:]:
+                        self._emit(self.tool_call_finished, remaining.name,
+                                   remaining.id, False, stop_text)
+                        self._work.add_tool_result(remaining.id, stop_text)
+                        results.append({"tool_call_id": remaining.id,
+                                        "content": stop_text})
+                    break
+                skipped_by_guard = decision.kind == "warn"
                 t0 = time.time()
-                if hook_result.get("block"):
+                if skipped_by_guard:
                     result = {"success": False, "output": "",
-                              "error": f"Blocked by hook: {hook_result.get('reason', '')}"}
-                elif self.registry and (
-                        tc.name == "optimize_iteration"
-                        or getattr(self.registry.get(tc.name), "main_thread", True) is False):
-                    tr = self.registry.execute(tc.name, tc.arguments)
-                    result = {"success": tr.success, "output": tr.output, "error": tr.error}
+                              "error": decision.message}
+                    blocked = False
                 else:
-                    result = self._execute_tool_on_main_thread(tc.name, tc.arguments)
+                    # Pre-tool-use hook
+                    from ..hooks import fire_hook as _fire_hook
+                    hook_result = _fire_hook("pre_tool_use", {
+                        "tool_name": tc.name,
+                        "arguments": tc.arguments,
+                        "turn": turn,
+                    })
+                    blocked = bool(hook_result.get("block"))
+                    if blocked:
+                        result = {"success": False, "output": "",
+                                  "error": f"Blocked by hook: {hook_result.get('reason', '')}"}
+                    elif self.registry and (
+                            tc.name == "optimize_iteration"
+                            or getattr(self.registry.get(tc.name), "main_thread", True) is False):
+                        tr = self.registry.execute(tc.name, tc.arguments)
+                        result = {"success": tr.success, "output": tr.output,
+                                  "error": tr.error, "images": tr.images or []}
+                    else:
+                        result = self._execute_tool_on_main_thread(tc.name, tc.arguments)
                 elapsed = time.time() - t0
                 success = result.get("success", False)
                 output = result.get("output", "")
                 error = result.get("error", "")
                 result_text = output if success else f"Error: {error}"
+
+                # Remember a document change and any image the tool produced
+                # (capture_viewport returns one) so the next model turn sees it.
+                call_mutated = False
+                if not blocked and not skipped_by_guard:
+                    definition = self.registry.get(tc.name) if self.registry else None
+                    category = definition.category if definition is not None else "general"
+                    if is_mutating_tool(tc.name, category):
+                        mutated = True
+                        call_mutated = bool(success)
+                for image in result.get("images") or []:
+                    try:
+                        turn_images.append(to_content_block(image))
+                    except ValueError as exc:
+                        logger.warning(
+                            "dropping malformed image from tool %s: %s", tc.name, exc)
 
                 # Track timing for summary
                 self._tool_timeline.append({
@@ -551,19 +744,33 @@ class _LLMWorker(QThread):
 
                 self._emit(self.tool_call_finished, tc.name, tc.id, success, result_text)
 
-                # Post-tool-use hook
-                _fire_hook("post_tool_use", {
-                    "tool_name": tc.name,
-                    "arguments": tc.arguments,
-                    "success": success,
-                    "output": output,
-                    "error": error,
-                    "turn": turn,
-                })
+                if not skipped_by_guard:
+                    # Post-tool-use hook
+                    _fire_hook("post_tool_use", {
+                        "tool_name": tc.name,
+                        "arguments": tc.arguments,
+                        "success": success,
+                        "output": output,
+                        "error": error,
+                        "turn": turn,
+                    })
+                    guard.record(tc.name, tc.arguments, result_text, success,
+                                 mutated=call_mutated)
 
                 self._work.add_tool_result(tc.id, result_text)
                 results.append({"tool_call_id": tc.id, "content": result_text})
 
+            # Feed the viewport back so the model can see what it produced.
+            # The image goes on its own user message: OpenAI's tool role is
+            # text-only, and this lands after every tool_result of the turn.
+            if turn_images:
+                self._work.add_system_message(
+                    "Viewport after changes", images=turn_images)
+            elif mutated and not self.isInterruptionRequested():
+                auto_images = self._capture_viewport_after_change()
+                if auto_images:
+                    self._work.add_system_message(
+                        "Viewport after changes", images=auto_images)
 
             # Store tool call info so the parent can update the conversation
             self._tool_results.append({
@@ -576,6 +783,15 @@ class _LLMWorker(QThread):
                 "tool_calls": tc_dicts,
                 "results": results,
             })
+            if guard_stop is not None:
+                stop_msg = (
+                    "\n\n_⏹ Stopped: repeated identical tool call `{}` "
+                    "({} times) — possible doom loop._"
+                ).format(guard_stop.tool_name, guard_stop.repeat_count)
+                self._full_response += stop_msg
+                self._emit(self.token_received, stop_msg)
+                self._emit(self.response_finished, self._full_response)
+                return
             turn += 1
 
         # If a tool was interrupted mid-wait, the user already saw a tool-failure
@@ -619,6 +835,58 @@ class _LLMWorker(QThread):
         self._tool_result_ready.unlock()
 
         return self._pending_result
+
+    def _capture_viewport_after_change(self) -> list[dict]:
+        """Capture the viewport once after a mutating turn.
+
+        Returns conversation image blocks, or ``[]`` when vision is off or
+        the capture failed. A failed screenshot is logged and never aborts
+        the turn.
+        """
+        try:
+            cfg = get_config()
+            if not cfg.supports_vision:
+                return []
+        except Exception as exc:
+            logger.warning("cannot read config for viewport capture: %s", exc)
+            return []
+        try:
+            import os
+            import tempfile
+
+            from ..utils.viewport import RESOLUTION_PRESETS
+
+            preset = getattr(cfg, "viewport_resolution", "medium")
+            width, height = RESOLUTION_PRESETS.get(
+                preset, RESOLUTION_PRESETS["medium"])
+            fd, path = tempfile.mkstemp(suffix=".png")
+            os.close(fd)
+            try:
+                result = self._execute_tool_on_main_thread(
+                    "capture_viewport",
+                    {"filepath": path, "width": width, "height": height,
+                     "background": "Current"},
+                )
+            finally:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            if not result.get("success"):
+                logger.warning(
+                    "auto viewport capture failed: %s", result.get("error"))
+                return []
+            blocks = []
+            for image in result.get("images") or []:
+                try:
+                    blocks.append(to_content_block(image))
+                except ValueError as exc:
+                    logger.warning(
+                        "auto viewport capture returned a bad image: %s", exc)
+            return blocks
+        except Exception as exc:
+            logger.warning("auto viewport capture raised: %s", exc)
+            return []
 
     def set_tool_result(self, result: dict):
         """Called from the main thread to provide a tool execution result."""
@@ -971,6 +1239,13 @@ class ChatDockWidget(QDockWidget):
                                               # _set_input_text() to guard a
                                               # future textChanged-based reset
         self._streaming_html = ""
+        self._streaming_text = ""
+        self._streaming_thinking = ""
+        self._live_tool_calls = []
+        self._live_notes = []
+        self._streaming_active = False
+        self._stream_start_block = 0
+        self._expanded_blocks = set()
         self._retry_count = 0
         self._anchor_connected = False
         self._tool_registry = None
@@ -988,6 +1263,10 @@ class ChatDockWidget(QDockWidget):
         get_hook_registry()
 
         self._build_ui()
+        self._stream_timer = QtCore.QTimer(self)
+        self._stream_timer.setSingleShot(True)
+        self._stream_timer.setInterval(_STREAM_REFRESH_MS)
+        self._stream_timer.timeout.connect(self._refresh_streaming_display)
         self._ensure_vision_fallback()
         self._refresh_image_controls()
         self.setAcceptDrops(True)
@@ -1219,6 +1498,18 @@ class ChatDockWidget(QDockWidget):
         self.chat_display.setOpenExternalLinks(False)
         self.chat_display.setOpenLinks(False)
         self.chat_display.setFont(QFont("Sans", 10))
+        wrap_enum = getattr(QTextEdit, "LineWrapMode", None)
+        if wrap_enum is not None:
+            self.chat_display.setLineWrapMode(wrap_enum.WidgetWidth)
+        else:
+            self.chat_display.setLineWrapMode(QTextEdit.WidgetWidth)
+        text_option = self.chat_display.document().defaultTextOption()
+        wrap_anywhere = getattr(
+            QtGui.QTextOption, "WrapAtWordBoundaryOrAnywhere", None)
+        if wrap_anywhere is None:
+            wrap_anywhere = QtGui.QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere
+        text_option.setWrapMode(wrap_anywhere)
+        self.chat_display.document().setDefaultTextOption(text_option)
         self.chat_display.setStyleSheet(get_chat_display_stylesheet())
         self.chat_display.anchorClicked.connect(self._handle_anchor_click)
         layout.addWidget(self.chat_display, 1)
@@ -1664,15 +1955,20 @@ class ChatDockWidget(QDockWidget):
         worker.finished.connect(self._on_detached_finished)
         if not worker.isRunning():   # ended between the check and the connect
             self._release_detached(worker)
+        was_streaming = getattr(self, "_streaming_active", False)
+        _stop_streaming(self)
+        if was_streaming:
+            _clear_streaming(self)
         self._store_tool_results(worker._full_response)
         self.conversation.save()
         self._last_worker = worker   # Save Log still wants its trace
         self._worker = None
         self._turn_open = False
         self._set_loading(False)
-        cursor = self.chat_display.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        cursor.insertHtml("</div></div>")
+        if was_streaming:
+            rerender = getattr(self, "_rerender_chat", None)
+            if callable(rerender):
+                rerender()
         self._append_html(render_message(
             "system", translate("ChatDockWidget", "⏹ Stopped")))
 
@@ -2135,13 +2431,16 @@ class ChatDockWidget(QDockWidget):
 
     def _compact_and_send(self):
         """Compact conversation by summarizing older messages, then continue sending."""
+        colors = _get_theme_colors()
         self._append_html(
-            '<div style="margin: 4px 0; padding: 6px 10px; '
-            'background-color: #fff3e0; border-left: 3px solid #ff9800; '
-            'border-radius: 0 4px 4px 0; font-size: 12px; color: #e65100;">'
-            '{}</div>'.format(
-                translate("ChatDockWidget", "Compacting context (~{}k tokens)...").format(
-                    self.conversation.estimated_tokens() // 1000))
+            f'<div style="margin: 4px 0; padding: 6px 10px; '
+            f'background-color: {colors["system_bg"]}; '
+            f'border-left: 3px solid {colors["tool_error_border"]}; '
+            f'border-radius: 0 4px 4px 0; font-size: 12px; '
+            f'color: {colors["system_label"]};">'
+            + translate("ChatDockWidget", "Compacting context (~{}k tokens)...").format(
+                self.conversation.estimated_tokens() // 1000)
+            + '</div>'
         )
 
         # Build summary of older messages (all except last 4)
@@ -2185,13 +2484,17 @@ class ChatDockWidget(QDockWidget):
         """Handle compaction result and continue sending."""
         if summary:
             self.conversation.compact(summary, keep_recent=4)
+            colors = _get_theme_colors()
             self._append_html(
-                '<div style="margin: 4px 0; padding: 6px 10px; '
-                'background-color: #e8f5e9; border-left: 3px solid #4caf50; '
-                'border-radius: 0 4px 4px 0; font-size: 12px; color: #2e7d32;">'
-                '{}</div>'.format(
-                    translate("ChatDockWidget", "Context compacted to ~{}k tokens").format(
-                        self.conversation.estimated_tokens() // 1000))
+                f'<div style="margin: 4px 0; padding: 6px 10px; '
+                f'background-color: {colors["tool_success_bg"]}; '
+                f'border-left: 3px solid {colors["tool_success_border"]}; '
+                f'border-radius: 0 4px 4px 0; font-size: 12px; '
+                f'color: {colors["tool_success_text"]};">'
+                + translate("ChatDockWidget",
+                            "Context compacted to ~{}k tokens").format(
+                    self.conversation.estimated_tokens() // 1000)
+                + '</div>'
             )
         self._set_loading(False)
         self._update_token_count()
@@ -2323,6 +2626,13 @@ class ChatDockWidget(QDockWidget):
         # The window is fixed for the whole turn so later tool rounds don't
         # drop older messages from under the prompt cache (#104, #47).
         start_index = self.conversation.window_start()
+        consistency_warnings = []
+        try:
+            from ..core.staleness import runtime_consistency_warnings
+            consistency_warnings = runtime_consistency_warnings(
+                self._tool_registry if use_tools else None)
+        except Exception as exc:
+            logger.warning("runtime consistency check failed: %s", exc)
         self._start_worker(
             self.conversation, system_prompt,
             registry=self._tool_registry, filter_names=filter_names,
@@ -2330,6 +2640,14 @@ class ChatDockWidget(QDockWidget):
             start_index=start_index,
             needs_vision=self._needs_vision(
                 cfg, self.conversation, start_index))
+        shown = getattr(self, "_shown_consistency_warnings", None)
+        if shown is None:
+            shown = self._shown_consistency_warnings = set()
+        for warning in consistency_warnings:
+            if warning in shown:
+                continue
+            shown.add(warning)
+            _add_turn_note(self, warning)
 
     @staticmethod
     def _needs_vision(cfg, conversation, start_index) -> bool:
@@ -2341,13 +2659,7 @@ class ChatDockWidget(QDockWidget):
     def _start_worker(self, conversation, system_prompt, **worker_kwargs):
         """Open the AI bubble and start a worker on ``conversation``."""
         self._set_loading(True)
-        self._streaming_html = ""
-        self._append_html(
-            '<div style="margin: 8px 0; padding: 8px 12px; '
-            'background-color: #f5f5f5; border-radius: 6px;">'
-            '<div style="font-weight: bold; color: #2e7d32; margin-bottom: 4px;">AI</div>'
-            '<div style="white-space: pre-wrap;">'
-        )
+        _begin_streaming_display(self)
         self._in_thinking = False
         self._tool_results_stored = False
         self._summary_rendered = False
@@ -2466,57 +2778,21 @@ class ChatDockWidget(QDockWidget):
 
     @Slot(str)
     def _on_thinking(self, chunk):
-        """Handle a thinking/reasoning delta — render dimmed."""
+        """Accumulate reasoning; the debounced refresh renders it markdown-aware."""
         if not self._from_current_worker():
             return
-        import html as html_mod
-        if not self._in_thinking:
-            self._in_thinking = True
-            # Start a thinking block
-            cursor = self.chat_display.textCursor()
-            cursor.movePosition(QTextCursor.End)
-            cursor.insertHtml(
-                '<div style="margin: 4px 0; padding: 4px 8px; '
-                'background-color: #f0f0f0; border-left: 2px solid #ccc; '
-                'font-size: 11px; color: #888; font-style: italic;">'
-                '<span style="color: #aaa;">{}</span><br>'.format(
-                    translate("ChatDockWidget", "Thinking..."))
-            )
-            self.chat_display.setTextCursor(cursor)
-
-        escaped = html_mod.escape(chunk)
-        escaped = escaped.replace("\n", "<br>")
-
-        cursor = self.chat_display.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        cursor.insertHtml(f'<span style="color: #999; font-size: 11px;">{escaped}</span>')
-        self.chat_display.setTextCursor(cursor)
-        self.chat_display.ensureCursorVisible()
+        self._streaming_thinking = (
+            getattr(self, "_streaming_thinking", "") + chunk)
+        _schedule_stream_refresh(self)
 
     @Slot(str)
     def _on_token(self, chunk):
-        """Handle a streamed token — append to the display."""
+        """Accumulate a streamed token and schedule a rendered refresh."""
         if not self._from_current_worker():
             return
-        import html as html_mod
-
-        # Close thinking block if transitioning from thinking to regular content
-        if self._in_thinking:
-            self._in_thinking = False
-            cursor = self.chat_display.textCursor()
-            cursor.movePosition(QTextCursor.End)
-            cursor.insertHtml('</div>')
-            self.chat_display.setTextCursor(cursor)
-
-        escaped = html_mod.escape(chunk)
-        escaped = escaped.replace("\n", "<br>")
-        self._streaming_html += chunk
-
-        cursor = self.chat_display.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        cursor.insertHtml(escaped)
-        self.chat_display.setTextCursor(cursor)
-        self.chat_display.ensureCursorVisible()
+        self._streaming_text = getattr(self, "_streaming_text", "") + chunk
+        self._streaming_html = getattr(self, "_streaming_html", "") + chunk
+        _schedule_stream_refresh(self)
 
     def _store_tool_results(self, full_response=""):
         """Store tool results from worker into conversation. Idempotent — skips if already stored."""
@@ -2573,11 +2849,8 @@ class ChatDockWidget(QDockWidget):
             return
         self._turn_open = False
         self._set_loading(False)
-
-        # Close the streaming div
-        cursor = self.chat_display.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        cursor.insertHtml("</div></div>")
+        _stop_streaming(self)
+        _clear_streaming(self)
 
         # Store in conversation - include any tool call info from the worker
         self._store_tool_results(full_response)
@@ -2712,27 +2985,32 @@ class ChatDockWidget(QDockWidget):
     def _on_error(self, error_msg):
         """Handle LLM communication error.
 
-        Preserves any tool results from earlier turns, then appends the error
-        without re-rendering (to keep the streaming HTML intact).
+        Preserves any tool results from earlier turns, then appends the error.
         """
         if not self._from_current_worker():
             return
         self._turn_open = False
         self._set_loading(False)
+        was_streaming = getattr(self, "_streaming_active", False)
+        _stop_streaming(self)
+        if was_streaming:
+            _clear_streaming(self)
 
-        # Close the streaming div
-        cursor = self.chat_display.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        cursor.insertHtml("</div></div>")
-
-        # Store any tool results that were collected before the error
-        self._store_tool_results()
+        # Store any tool results (and any partial streamed text) collected
+        # before the error.
+        partial = getattr(self._worker, "_full_response", "") if self._worker else ""
+        self._store_tool_results(partial)
 
         # Save conversation so tool results aren't lost
         if len(self.conversation.messages) > 1:
             self.conversation.save()
             if self._worker and self._worker._tool_results:
                 self._auto_save_log()
+
+        if was_streaming:
+            rerender = getattr(self, "_rerender_chat", None)
+            if callable(rerender):
+                rerender()
 
         # If tools ran successfully but the final LLM turn failed,
         # generate a summary from the tool trace instead of just showing an error.
@@ -2764,28 +3042,56 @@ class ChatDockWidget(QDockWidget):
 
     @Slot(str, str)
     def _on_tool_call_started(self, tool_name, call_id):
-        """Render tool call start in the chat."""
+        """Record tool call start in the live turn."""
         if not self._from_current_worker():
             return
-        self._append_html(render_tool_call(tool_name, call_id, started=True))
+        calls = getattr(self, "_live_tool_calls", None)
+        if calls is None:
+            calls = []
+            self._live_tool_calls = calls
+        existing = next((c for c in calls if c["id"] == call_id), None)
+        if existing is None:
+            calls.append({
+                "name": tool_name, "id": call_id, "started": True,
+                "success": True, "output": "",
+            })
+        else:
+            existing.update(started=True, name=tool_name)
+        _schedule_stream_refresh(self)
 
     @Slot(str, str, bool, str)
     def _on_tool_call_finished(self, tool_name, call_id, success, output):
-        """Render tool call result in the chat."""
+        """Record tool call result in the live turn."""
         if not self._from_current_worker():
             return
-        self._append_html(render_tool_call(
-            tool_name, call_id, started=False, success=success, output=output
-        ))
+        calls = getattr(self, "_live_tool_calls", None)
+        if calls is None:
+            calls = []
+            self._live_tool_calls = calls
+        existing = next((c for c in calls if c["id"] == call_id), None)
+        if existing is None:
+            calls.append({
+                "name": tool_name, "id": call_id, "started": False,
+                "success": success, "output": output,
+            })
+        else:
+            existing.update(started=False, success=success, output=output)
+        _schedule_stream_refresh(self)
 
     def _on_vision_note(self, message: str):
         """Show a subtle note when images are auto-described."""
         if not self._from_current_worker():
             return
-        self._append_html(
-            f'<div style="color: #888; font-size: 9pt; margin: 2px 12px;">'
-            f'{message}</div>'
+        note_html = (
+            f'<div style="color: {_get_theme_colors()["thinking_text"]}; '
+            f'font-size: 9pt; margin: 2px 12px;">{_html_escape(message)}</div>'
         )
+        if getattr(self, "_streaming_active", False):
+            self._live_notes = getattr(self, "_live_notes", [])
+            self._live_notes.append(note_html)
+            _schedule_stream_refresh(self)
+        else:
+            self._append_html(note_html)
 
     def _on_fallback_note(self, text: str):
         """Show which profile answered after a failover (#104). Display
@@ -2793,8 +3099,7 @@ class ChatDockWidget(QDockWidget):
         model."""
         if not self._from_current_worker():
             return
-        self._turn_notes.append(text)
-        self._append_html(_render_note(text))
+        _add_turn_note(self, text)
 
     def _on_context_note(self, key: str, text: str):
         """Show a context warning, once per chat and model/window (#158)."""
@@ -2824,6 +3129,7 @@ class ChatDockWidget(QDockWidget):
                 "success": tool_result.success,
                 "output": tool_result.output,
                 "error": tool_result.error,
+                "images": tool_result.images or [],
             }
 
         # Signal the worker thread that the result is ready
@@ -3015,42 +3321,67 @@ class ChatDockWidget(QDockWidget):
 
     # ── UI helpers ──────────────────────────────────────────
 
+    def _refresh_streaming_display(self):
+        _refresh_streaming_display(self)
+
     def _append_html(self, html_str):
-        """Append HTML to the chat display and scroll to bottom."""
+        """Append a block of HTML, keeping it on its own block and preserving
+        the user's scroll position unless they are already at the bottom."""
+        state = _capture_scroll(self)
         cursor = self.chat_display.textCursor()
         cursor.movePosition(QTextCursor.End)
+        if not cursor.atStart():
+            cursor.insertBlock()
         cursor.insertHtml(html_str)
         self.chat_display.setTextCursor(cursor)
-        self.chat_display.ensureCursorVisible()
+        _restore_scroll(self, state)
 
     def _rerender_chat(self):
         """Re-render the entire chat history with proper formatting."""
         try:
             html_parts = []
             mode = "plan" if self.mode_combo.currentIndex() == 0 else "act"
-
+            expanded = _expanded_blocks(self)
+            results = {}
             for msg in self.conversation.messages:
+                if msg.get("role") == "tool_result":
+                    results[msg.get("tool_call_id")] = msg.get("content", "")
+
+            for msg_index, msg in enumerate(self.conversation.messages):
                 for note in msg.get("notes", ()):
                     html_parts.append(_render_note(note))
                 if msg["role"] == "tool_result":
-                    # Tool results are rendered inline via tool_call_finished signals
+                    # Tool results are rendered inline with their tool call
                     continue
                 elif msg["role"] == "assistant" and msg.get("tool_calls"):
                     # Render assistant text + tool call indicators
                     if msg.get("content"):
-                        html_parts.append(render_message("assistant", msg["content"]))
+                        html_parts.append(render_message(
+                            "assistant", msg["content"],
+                            reasoning_content=msg.get("reasoning_content"),
+                            expanded_blocks=expanded))
                     for tc in msg["tool_calls"]:
+                        output = results.get(tc["id"])
+                        if output is None:
+                            output = (
+                                "Called with: "
+                                + json.dumps(tc["arguments"], indent=2))
                         html_parts.append(render_tool_call(
                             tc["name"], tc["id"], started=False, success=True,
-                            output=f"Called with: {json.dumps(tc['arguments'], indent=2)}"
+                            output=output,
+                            expanded=f"tool:{tc['id']}" in expanded,
                         ))
                 else:
-                    html_parts.append(render_message(msg["role"], msg.get("content", "")))
+                    html_parts.append(render_message(
+                        msg["role"], msg.get("content", ""),
+                        reasoning_content=msg.get("reasoning_content"),
+                        expanded_blocks=expanded))
 
                 if mode == "plan" and msg["role"] == "assistant":
                     content = Conversation.extract_text(msg.get("content", ""))
-                    for code in extract_code_blocks(content):
-                        html_parts.append(render_plan_buttons(code))
+                    for block_index, code in enumerate(extract_code_blocks(content)):
+                        html_parts.append(render_plan_buttons(
+                            code, replay_ref=(msg_index, block_index)))
                     # A block cut off at max_tokens gets Copy but not Execute —
                     # running a half-written script would fail or leave partial
                     # geometry behind (issue #50).
@@ -3059,15 +3390,14 @@ class ChatDockWidget(QDockWidget):
                         html_parts.append(render_plan_buttons(partial, allow_execute=False))
 
             full_html = "".join(html_parts)
+            state = _capture_scroll(self)
             self.chat_display.setHtml(full_html)
-
-            scrollbar = self.chat_display.verticalScrollBar()
-            scrollbar.setValue(scrollbar.maximum())
+            _restore_scroll(self, state)
         except Exception:
             pass  # Keep existing display content on error
 
     def _handle_anchor_click(self, url):
-        """Handle clicks on anchor links in the chat (Execute/Copy/Image buttons)."""
+        """Handle clicks on anchor links in the chat (Execute/Copy/Image/etc.)."""
         import base64
         url_str = url.toString() if hasattr(url, "toString") else str(url)
 
@@ -3081,6 +3411,14 @@ class ChatDockWidget(QDockWidget):
                 self.execute_code_from_plan(code)
             except Exception:
                 pass
+        elif url_str.startswith("copymsg:"):
+            encoded = url_str[8:]
+            try:
+                text = base64.b64decode(encoded).decode("utf-8")
+                clipboard = QApplication.clipboard()
+                clipboard.setText(text)
+            except Exception as exc:
+                logger.warning("copymsg failed: %s", exc)
         elif url_str.startswith("copy:"):
             encoded = url_str[5:]
             try:
@@ -3089,6 +3427,94 @@ class ChatDockWidget(QDockWidget):
                 clipboard.setText(code)
             except Exception:
                 pass
+        elif url_str.startswith("toggle:"):
+            key = url_str[7:]
+            expanded = getattr(self, "_expanded_blocks", None)
+            if expanded is None:
+                expanded = set()
+                self._expanded_blocks = expanded
+            if key in expanded:
+                expanded.remove(key)
+            else:
+                expanded.add(key)
+            if getattr(self, "_streaming_active", False):
+                _refresh_streaming_display(self)
+            else:
+                self._rerender_chat()
+        elif url_str.startswith(("http://", "https://", "mailto:")):
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl(url_str))
+        elif url_str.startswith("replay:"):
+            ref = parse_ref(url_str)
+            if ref is not None:
+                self._replay_to(*ref)
+
+    def _replay_to(self, message_index, block_index):
+        """Replay every Python snippet up to one block, in transcript order.
+
+        The transcript is the only record of a session that died before a save.
+        Running the snippets again reconstructs the document; the headless
+        pre-check runs the whole batch first, so generated code that aborts
+        FreeCAD (an OCC abort kills the process, not just the exec call) is
+        caught before it can take this session down.
+
+        Snippets run one at a time and stop at the first failure: later code was
+        written against the state the failure left behind.
+        """
+        snippets = collect_snippets(
+            self.conversation.messages, message_index, block_index)
+        if not snippets:
+            self._append_html(render_message(
+                "system",
+                translate("ChatDockWidget",
+                          "Nothing to replay here — this snippet is no longer "
+                          "in the transcript.")))
+            return
+
+        box = QtWidgets.QMessageBox(self)
+        box.setIcon(QtWidgets.QMessageBox.Question)
+        box.setWindowTitle(translate("ChatDockWidget", "Replay generated code?"))
+        box.setText(translate(
+            "ChatDockWidget",
+            "Replay {n} Python snippet(s), up to this block, in order?"
+        ).replace("{n}", str(len(snippets))))
+        box.setInformativeText(translate(
+            "ChatDockWidget",
+            "They run against your FreeCAD session and may create or modify a "
+            "document. A headless pre-check runs first; if it crashes or fails, "
+            "nothing is executed."))
+        box.setDetailedText(describe_snippets(snippets))
+        box.setStandardButtons(
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+        box.setDefaultButton(QtWidgets.QMessageBox.No)
+        if box.exec() != QtWidgets.QMessageBox.Yes:
+            return
+
+        outcome = run_replay(snippets)
+        if not outcome.precheck_ok:
+            self._append_html(render_execution_result(False, "", outcome.error))
+            self.conversation.add_system_message(
+                translate("ChatDockWidget",
+                          "Replay pre-check failed; nothing was executed.")
+                + "\n" + outcome.error)
+        else:
+            for result in outcome.results:
+                self._append_html(render_execution_result(
+                    result.success, result.stdout, result.stderr))
+            failed = outcome.failed_index
+            if failed is None:
+                summary = translate(
+                    "ChatDockWidget",
+                    "Replayed {n} snippet(s) successfully."
+                ).replace("{n}", str(outcome.snippets_run))
+            else:
+                summary = translate(
+                    "ChatDockWidget",
+                    "Replay failed at snippet {i} of {n}."
+                ).replace("{i}", str(failed + 1)).replace("{n}", str(len(snippets)))
+                summary += "\n" + (outcome.results[failed].stderr or "")
+            self.conversation.add_system_message(summary)
+        self.conversation.save()
+        self._update_token_count()
 
     def _show_image_dialog(self, url_str: str):
         """Show a full-size image in a dialog when a thumbnail is clicked."""
@@ -3177,23 +3603,29 @@ class ChatDockWidget(QDockWidget):
                 self._mcp_connected = True
             new_servers = set(manager.connected_servers) - prev_servers
             if new_servers:
+                colors = _get_theme_colors()
                 self._append_html(
-                    '<div style="margin: 4px 0; padding: 4px 8px; '
-                    'background-color: #e8f5e9; border-left: 3px solid #4caf50; '
-                    'border-radius: 0 4px 4px 0; font-size: 11px; color: #2e7d32;">'
-                    '{}</div>'.format(
-                        translate("ChatDockWidget", "MCP: connected to {}").format(
-                            ", ".join(sorted(new_servers))))
+                    f'<div style="margin: 4px 0; padding: 4px 8px; '
+                    f'background-color: {colors["tool_success_bg"]}; '
+                    f'border-left: 3px solid {colors["tool_success_border"]}; '
+                    f'border-radius: 0 4px 4px 0; font-size: 11px; '
+                    f'color: {colors["tool_success_text"]};">'
+                    + translate("ChatDockWidget", "MCP: connected to {}").format(
+                        ", ".join(sorted(new_servers)))
+                    + '</div>'
                 )
         except Exception as e:
             if only_deferred is None or only_deferred is True:
                 self._mcp_connected = True  # Don't retry on failure
+            colors = _get_theme_colors()
             self._append_html(
-                '<div style="margin: 4px 0; padding: 4px 8px; '
-                'background-color: #fff3e0; border-left: 3px solid #ff9800; '
-                'border-radius: 0 4px 4px 0; font-size: 11px; color: #e65100;">'
-                '{}</div>'.format(
-                    translate("ChatDockWidget", "MCP connection error: {}").format(str(e)))
+                f'<div style="margin: 4px 0; padding: 4px 8px; '
+                f'background-color: {colors["tool_error_bg"]}; '
+                f'border-left: 3px solid {colors["tool_error_border"]}; '
+                f'border-radius: 0 4px 4px 0; font-size: 11px; '
+                f'color: {colors["tool_error_text"]};">'
+                + translate("ChatDockWidget", "MCP connection error: {}").format(str(e))
+                + '</div>'
             )
 
     def closeEvent(self, event):

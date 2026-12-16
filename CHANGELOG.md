@@ -9,6 +9,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Doom-loop guard.** The tool loop now fingerprints every
+  `(tool_name, arguments)` call and stops a model that repeats the same call
+  with no successful document mutation: the first repeat is answered with a
+  warning notice carrying the previous result instead of re-executing, and
+  the third occurrence stops the loop with a visible message. The limit is
+  configurable as `doomloop_repeat_limit` (default 3) under Settings →
+  Behavior. Successful mutating tools reset the history.
+
+- **Runtime consistency warnings.** A send now warns when the running
+  FreeCAD session loaded package code older than the files on disk (restart
+  required after `git pull`) and when a skill's declared `requires-tools`
+  (e.g. `technical-drawing` → `export_drawing`) is missing from the loaded
+  registry — the mixed-version state that previously left the model chasing
+  a tool it could not call.
+
+- **Native TechDraw drawing export (`export_drawing`).** Create a real
+  `TechDraw::DrawPage` with a `DrawSVGTemplate` and projected views, then
+  export SVG/PDF through `TechDrawGui.exportPageAsSvg/Pdf`. `objects` is
+  required and explicit (no implicit all-visible export). Template
+  metadata can be overridden via `title_block`. The tool refuses to run in
+  the console binary with an actionable message instead of silently
+  rendering a malformed sheet from view geometry; the prompt and the new
+  `technical-drawing` skill forbid that fallback. A real GUI integration
+  test exercises the TechDraw path under xvfb.
+
+- **`search_freecad_api` tool.** The model writes raw FreeCAD Python for
+  workbenches no structured tool covers (Arch/BIM, Draft, FEM). It now
+  searches the Python sources shipped with the running FreeCAD for the
+  exact signature and docstring, so the code matches this version — in
+  FreeCAD 1.x the Arch module lives in `Mod/BIM`, and training data is
+  stale. The index is built on first use (~7k entries, a few seconds) and
+  cached for the session.
+
 - **Warning when the prompt and tools alone don't fit (#158).** The system
   prompt and tool definitions go out with every request (about 16,600
   tokens in Act mode with all built-in tools). When they exceed the
@@ -28,7 +61,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   were not tested. The instructions sent to external MCP agents share the text.
   Saved custom prompts are not touched.
 
+- **Chat UI: markdown, wrapping, expandable blocks and copy.** Messages are
+  always rendered as separate blocks (the AI bubble no longer merges onto the
+  user line), markdown (headings, lists, links, quotes, code) is rendered
+  during streaming and on re-render, long lines/code wrap in the dock, and
+  streaming bubbles use the active FreeCAD theme. Thinking and tool outputs
+  expand/collapse on click, every message has a two-square copy icon, and
+  streaming/rerender preserve the scroll position unless the view was already
+  at the bottom.
+
+- **The model can see the viewport after a change.** The chat forwards
+  images a tool returns (`capture_viewport`) into the next model turn, and
+  captures the viewport once after a mutating turn when the model supports
+  vision. The chat prompt asks it to compare the capture against the
+  request before reporting completion, instead of inferring the result from
+  bounding boxes.
+
 ### Fixed
+
+- **Tool-result images were discarded in the chat tool loop.**
+  `capture_viewport` returned a base64 PNG in `ToolResult.images`, but the
+  in-app loop forwarded only text (the MCP server path was unaffected), so
+  a vision-capable model never saw the screenshot it asked for.
 
 - **Skill reset prompt can be translated.** Its text was built before the
   lookup, so no translation could match.

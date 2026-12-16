@@ -77,6 +77,20 @@ class BehaviorPage(SettingsPage):
             translate("SettingsDialog", "Max tool-loop turns (0 = endless):"),
             self.max_tool_turns_spin)
 
+        self.doomloop_repeat_limit_spin = QSpinBox()
+        self.doomloop_repeat_limit_spin.setRange(2, 20)
+        self.doomloop_repeat_limit_spin.setValue(3)
+        self.doomloop_repeat_limit_spin.setToolTip(
+            translate("SettingsDialog",
+                      "Stop when the same tool call with identical arguments\n"
+                      "repeats without a document change. The first repeat is\n"
+                      "answered with a warning; this many occurrences stop\n"
+                      "the loop. Default: 3.")
+        )
+        fixed_layout.addRow(
+            translate("SettingsDialog", "Doom-loop repeat limit:"),
+            self.doomloop_repeat_limit_spin)
+
         self.execution_timeout_spin = QSpinBox()
         self.execution_timeout_spin.setRange(5, 600)
         self.execution_timeout_spin.setSingleStep(5)
@@ -346,6 +360,7 @@ class BehaviorPage(SettingsPage):
         self.max_tokens_spin.setValue(cfg.max_tokens)
         self.context_window_spin.setValue(cfg.context_window)
         self.max_tool_turns_spin.setValue(cfg.max_tool_turns)
+        self.doomloop_repeat_limit_spin.setValue(cfg.doomloop_repeat_limit)
         self.execution_timeout_spin.setValue(cfg.execution_timeout)
         self.enable_tools_check.setChecked(cfg.enable_tools)
         self.auto_execute_check.setChecked(cfg.auto_execute)
@@ -378,6 +393,7 @@ class BehaviorPage(SettingsPage):
             "max_tokens": self.max_tokens_spin.value(),
             "context_window": self.context_window_spin.value(),
             "max_tool_turns": self.max_tool_turns_spin.value(),
+            "doomloop_repeat_limit": self.doomloop_repeat_limit_spin.value(),
             "execution_timeout": self.execution_timeout_spin.value(),
             "enable_tools": self.enable_tools_check.isChecked(),
             "auto_execute": self.auto_execute_check.isChecked(),

@@ -606,6 +606,11 @@ class AppConfig:
     # Max agentic tool-loop turns per user message. 0 = endless (the Stop
     # button is then the only brake). Default 30 preserves prior behavior.
     max_tool_turns: int = 30
+    # Stop a model that repeats the same tool call with identical arguments
+    # and no successful document mutation in between. The first repeat is
+    # answered with a warning notice instead of re-executing; the Nth
+    # occurrence stops the loop. Minimum 2; default 3.
+    doomloop_repeat_limit: int = 3
     # Wall-clock budget (seconds) for executing a single generated code block —
     # applied to BOTH the headless sandbox dry-run and the live SIGALRM. Kept
     # user-tunable so heavy but valid geometry ops (e.g. scaling a detailed

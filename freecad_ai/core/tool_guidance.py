@@ -26,7 +26,7 @@ TOOL_GUIDANCE = """\
 
 **Important:** Execute only what the user requests. Do not add extra steps, infer additional intent, or repeat tool calls that already succeeded. Once the requested operations are complete, report the result and stop.
 
-**Important — first-class tools over raw code:** `execute_code` and `run_macro` are a last resort. Before writing raw FreeCAD Python, scan the tool list; if a tool already covers the operation, call it. In particular, attaching a sketch to a selected or named face is `create_sketch(support=…, face=…)`, NOT a hand-written `AttachmentSupport`/`MapMode` macro. Raw code skips each tool's validation and parametric-history handling and is more error-prone.
+**Important — first-class tools over raw code:** `execute_code` and `run_macro` are a last resort. Before writing raw FreeCAD Python, scan the tool list; if a tool already covers the operation, call it. In particular, attaching a sketch to a selected or named face is `create_sketch(support=…, face=…)`, NOT a hand-written `AttachmentSupport`/`MapMode` macro. For technical drawings use `export_drawing` with explicit `objects`; never hand-render a sheet from view geometry or write an ad-hoc SVG/HTML fallback. Raw code skips each tool's validation and parametric-history handling and is more error-prone.
 
 **Enclosure construction pattern** (base + snap-fit lid, T=wall thickness):
 1. Base: create_body → outer rectangle at (0,0) size L×W → pad H → pocket sketch at **offset=H**, inner rect at (T,T) size (L-2T)×(W-2T) → pocket **length=H-T**
