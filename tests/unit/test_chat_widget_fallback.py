@@ -158,7 +158,8 @@ def test_the_fallback_note_is_escaped():
     W._on_fallback_note(fake, "⚠ a<b couldn't be reached — answered by c")
     html = fake._append_html.call_args[0][0]
     assert "a&lt;b" in html
-    assert "color: #888" in html
+    from freecad_ai.ui.message_view import _get_theme_colors
+    assert _get_theme_colors()["thinking_text"] in html
 
 
 def test_start_worker_connects_every_slot(monkeypatch):

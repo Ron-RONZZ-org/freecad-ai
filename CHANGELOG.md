@@ -27,6 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Chat UI: markdown, wrapping, expandable blocks and copy.** Messages are
+  always rendered as separate blocks (the AI bubble no longer merges onto the
+  user line), markdown (headings, lists, links, quotes, code) is rendered
+  during streaming and on re-render, long lines/code wrap in the dock, and
+  streaming bubbles use the active FreeCAD theme. Thinking and tool outputs
+  expand/collapse on click, every message has a two-square copy icon, and
+  streaming/rerender preserve the scroll position unless the view was already
+  at the bottom.
+
 - **The model can see the viewport after a change.** The chat forwards
   images a tool returns (`capture_viewport`) into the next model turn, and
   captures the viewport once after a mutating turn when the model supports
