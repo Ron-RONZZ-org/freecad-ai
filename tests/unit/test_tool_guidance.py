@@ -11,7 +11,7 @@ def test_act_mode_tools_unchanged():
     # costs every user one cache miss) — last: native TechDraw export_drawing
     # rule (no view-geometry sheet fallback).
     h = hashlib.sha256(system_prompt.ACT_MODE_TOOLS.encode()).hexdigest()
-    assert h == "e226fe8ac4ab442e3e4029967fe8e9d5f350b08fd647c02bc89c5c66d38034c6"
+    assert h == "c3508f06fca8993443d9346cc68e01b2e896d227c57d3033f59867d425a00853"
 
 
 def test_act_mode_tools_ends_with_the_shared_guidance():

@@ -20,8 +20,8 @@ class TestToolDefinition:
     def test_parameters(self):
         names = [p.name for p in dt.EXPORT_DRAWING.parameters]
         required = [p.name for p in dt.EXPORT_DRAWING.parameters if p.required]
-        assert required == ["format", "filename"]
-        for name in ("objects", "template", "views", "scale",
+        assert required == ["format", "filename", "objects"]
+        for name in ("template", "views", "scale",
                      "projection", "title_block", "page_name"):
             assert name in names
         fmt = next(p for p in dt.EXPORT_DRAWING.parameters if p.name == "format")
@@ -104,25 +104,6 @@ class TestTitleBlock:
         assert template.EditableTexts["title"] == "Old"
 
 
-class TestDefaultSources:
-    def test_skips_techdraw_hidden_and_shapeless(self):
-        visible = SimpleNamespace(
-            TypeId="PartDesign::Body", Shape=object(),
-            ViewObject=SimpleNamespace(Visibility=True))
-        hidden = SimpleNamespace(
-            TypeId="Part::Box", Shape=object(),
-            ViewObject=SimpleNamespace(Visibility=False))
-        techdraw = SimpleNamespace(
-            TypeId="TechDraw::DrawPage", Shape=object(),
-            ViewObject=SimpleNamespace(Visibility=True))
-        shapeless = SimpleNamespace(TypeId="App::DocumentObjectGroup")
-
-        class _Doc:
-            Objects = [visible, hidden, techdraw, shapeless]
-
-        assert dt._default_sources(_Doc()) == [visible]
-
-
 class TestGuiUnavailable:
     def test_missing_gui_gives_actionable_message(self, monkeypatch):
         monkeypatch.setitem(sys.modules, "FreeCADGui", None)
@@ -202,6 +183,9 @@ class TestHandler:
                 self.Objects.append(obj)
                 return obj
 
+            def getObject(self, name):
+                return next((o for o in self.Objects if o.Name == name), None)
+
             def recompute(self):
                 pass
 
@@ -217,6 +201,7 @@ class TestHandler:
         target = tmp_path / "sheet.svg"
         result = dt._handle_export_drawing(
             "svg", str(target),
+            objects=["Box"],
             views=["Front", "Top"],
             scale=2.0,
             title_block={"title": "Flip Tab"},
@@ -240,24 +225,25 @@ class TestHandler:
 
     def test_exports_pdf(self, gui, doc, tmp_path):
         target = tmp_path / "sheet.pdf"
-        result = dt._handle_export_drawing("PDF", str(target))
+        result = dt._handle_export_drawing("PDF", str(target), objects=["Box"])
         assert result.success, result.error
         assert gui[0][0] == "pdf"
         assert target.read_bytes().startswith(b"%PDF")
 
     def test_rejects_bad_format_before_touching_doc(self, gui, doc):
-        result = dt._handle_export_drawing("dxf", "x.dxf")
+        result = dt._handle_export_drawing("dxf", "x.dxf", objects=["Box"])
         assert result.success is False
         assert "Use: svg, pdf" in result.error
 
     def test_rejects_missing_filename(self, gui, doc):
-        result = dt._handle_export_drawing("svg", "")
+        result = dt._handle_export_drawing("svg", "", objects=["Box"])
         assert result.success is False
         assert "filename" in result.error
 
     def test_rejects_bad_scale(self, gui, doc):
         for bad in (0, -1, "abc"):
-            result = dt._handle_export_drawing("svg", "x.svg", scale=bad)
+            result = dt._handle_export_drawing(
+                "svg", "x.svg", objects=["Box"], scale=bad)
             assert result.success is False
             assert "scale" in result.error
 
@@ -269,12 +255,20 @@ class TestHandler:
         assert result.success is False
         assert "Nope" in result.error
 
-    def test_empty_document_is_reported(self, gui, doc):
-        doc.Objects = []
-        result = dt._handle_export_drawing("svg", "x.svg")
-        assert result.success is False
-        assert "No visible shape objects" in result.error
+    def test_objects_are_required(self, gui, doc):
+        for bad in (None, [], ""):
+            result = dt._handle_export_drawing("svg", "x.svg", objects=bad)
+            assert result.success is False
+            assert "objects is required" in result.error
+
+    def test_single_object_name_string_is_accepted(self, gui, doc, tmp_path):
+        target = tmp_path / "one.svg"
+        result = dt._handle_export_drawing(
+            "svg", str(target), objects="Box")
+        assert result.success, result.error
+        assert result.data["objects"] == ["Box"]
 
     def test_unknown_projection_raises(self, gui, doc):
         with pytest.raises(ValueError, match="Unknown projection view"):
-            dt._handle_export_drawing("svg", "x.svg", views=["Bogus"])
+            dt._handle_export_drawing(
+                "svg", "x.svg", objects=["Box"], views=["Bogus"])

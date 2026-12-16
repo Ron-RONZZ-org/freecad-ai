@@ -308,7 +308,7 @@ Tool calling is enabled by default. Disable it by setting `enable_tools: false` 
 | `edit_spreadsheet` | Change, add or remove spreadsheet cells by alias or address |
 | `delete_object` | Delete an object (a Body with its features); refuses while other objects still use it |
 | `export_model` | Export to STL, STEP, or IGES |
-| `export_drawing` | Native TechDraw A4/drawing sheet export to SVG or PDF (GUI only) |
+| `export_drawing` | Native TechDraw A4/drawing sheet export to SVG or PDF (explicit objects; GUI only) |
 | `execute_code` | Fallback: run arbitrary Python |
 | `undo` | Undo last N operations, or undo until a named transaction |
 | `redo` | Redo previously undone operations |
