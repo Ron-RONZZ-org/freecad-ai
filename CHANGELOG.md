@@ -227,7 +227,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and spacing reserved so dimensions stay inside the sheet. Stock template
   placeholder fields (such as the sample `part_material: "Stainless steel
   Mat.No. 1.4301"` and placeholder creator/approver names) are cleared when
-  not supplied in `title_block`. While waiting, the live tool
+  not supplied in `title_block`, and `sheet_number` defaults to `1 / 1`
+  instead of TechDraw's `0 / N` page counter. While waiting, the live tool
   card shows a progress line (views ready / elapsed seconds) so a long
   projection on complex models does not look like a freeze; the real-GUI
   integration test now checks that all requested views have geometry, are

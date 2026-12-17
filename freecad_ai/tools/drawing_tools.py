@@ -150,6 +150,11 @@ def _clear_template_placeholders(template, supplied_keys, page_label):
     if "title" not in supplied and (
             texts.get("title") in ("", _TEMPLATE_PLACEHOLDERS["title"])):
         texts["title"] = page_label or ""
+    if "sheet_number" not in supplied:
+        current_sheet = str(texts.get("sheet_number", "") or "").strip()
+        if current_sheet in ("", _TEMPLATE_PLACEHOLDERS["sheet_number"]) or \
+                re.match(r"^\d+\s*/\s*\d+$", current_sheet):
+            texts["sheet_number"] = "1 / 1"
     if texts == original:
         return False
     template.EditableTexts = texts

@@ -75,10 +75,13 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
                 title_block={{"title": "Dimensioned Box"}},
                 page_name="DimSheet")
             dim_names = []
+            dim_sheet_number = ""
             if dim.success and dim.data:
                 dim_page = doc.getObject(dim.data["page"])
                 dim_names = [v.Name for v in dim_page.Views
                              if str(v.Name).startswith("FCAIDim")]
+                dim_sheet_number = dim_page.Template.EditableTexts.get(
+                    "sheet_number", "")
             result.update({{
                 "svg_success": svg.success, "svg_error": svg.error,
                 "svg_output": svg.output, "svg_data": svg.data,
@@ -86,6 +89,7 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
                 "pdf_output": pdf.output,
                 "dim_success": dim.success, "dim_error": dim.error,
                 "dim_names": dim_names,
+                "dim_sheet_number": dim_sheet_number,
             }})
             ok = bool(svg.success and pdf.success and dim.success)
             if ok:
@@ -123,6 +127,7 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
                       and all(v["geometry"] > 0 for v in views)
                       and result["svg_drawing_paths"] > 23
                       and len(dim_names) == 3
+                      and dim_sheet_number == "1 / 1"
                       and os.path.getsize({str(dim_path)!r}) > 0)
             result["ok"] = ok
         except Exception:
@@ -158,3 +163,4 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
         "FCAIDim_Front_Width", "FCAIDim_Front_Height",
         "FCAIDim_Top_Height",
     ]
+    assert result["dim_sheet_number"] == "1 / 1"

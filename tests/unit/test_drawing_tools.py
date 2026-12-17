@@ -526,6 +526,19 @@ class TestTitleBlockPlaceholders:
         assert tmpl.EditableTexts["title"] == "Water Cup Assembly"
         assert tmpl.EditableTexts["document_type"] == "Component Drawing"
 
+    def test_sheet_number_placeholder_defaults_to_one_of_one(self):
+        tmpl = self._template()
+        dt._apply_title_block(tmpl, {})
+        dt._clear_template_placeholders(tmpl, {}, "Cup")
+        assert tmpl.EditableTexts["sheet_number"] == "1 / 1"
+
+    def test_supplied_sheet_number_is_kept(self):
+        tmpl = self._template()
+        dt._apply_title_block(tmpl, {"sheet_number": "2 / 2"})
+        dt._clear_template_placeholders(
+            tmpl, {"sheet_number": "2 / 2"}, "Cup")
+        assert tmpl.EditableTexts["sheet_number"] == "2 / 2"
+
     def test_supplied_material_is_kept(self):
         tmpl = self._template()
         dt._apply_title_block(
