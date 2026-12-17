@@ -228,7 +228,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   placeholder fields (such as the sample `part_material: "Stainless steel
   Mat.No. 1.4301"` and placeholder creator/approver names) are cleared when
   not supplied in `title_block`, and `sheet_number` defaults to `1 / 1`
-  instead of TechDraw's `0 / N` page counter. While waiting, the live tool
+  instead of TechDraw's `0 / N` page counter. Saved auto-dimensions
+  (`FCAIDim_*`) are refreshed after the document is reopened once TechDraw
+  HLR finishes, so annotations no longer read 0/missing until the page is
+  touched. While waiting, the live tool
   card shows a progress line (views ready / elapsed seconds) so a long
   projection on complex models does not look like a freeze; the real-GUI
   integration test now checks that all requested views have geometry, are

@@ -38,6 +38,11 @@ dialogs, icons, and the PySide2/PySide6 compatibility shim.
   — pushing checkmarks onto FreeCAD command actions; **`selection_panel.py`,
   `code_review_dialog.py`, `optimize_dialog.py`, `restore_dialog.py`** —
   supporting dialogs/panels.
+- **`techdraw_dim_refresh.py`** — document observer + Qt timer installed by
+  `InitGui.py`; after a document restore/activate it enforces recompute of
+  zero-valued `FCAIDim_*` dimensions once their projected view geometry is
+  ready (FreeCAD evaluates dimensions before async TechDraw HLR finishes on
+  load, so saved auto-dimensions otherwise read 0 until touched).
 
 ## Constraints and Invariants
 

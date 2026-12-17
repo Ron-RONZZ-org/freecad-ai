@@ -394,3 +394,11 @@ try:
     _QtCore.QTimer.singleShot(0, _autostart_mcp)
 except Exception:
     pass
+
+# Refresh saved auto-dimensions once TechDraw HLR finishes restoring a document
+# (FreeCAD evaluates DrawViewDimension before the async projection arrives).
+try:
+    from freecad_ai.ui.techdraw_dim_refresh import install as _install_dim_refresh
+    _install_dim_refresh()
+except Exception:
+    pass

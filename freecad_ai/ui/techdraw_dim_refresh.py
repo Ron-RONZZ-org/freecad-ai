@@ -1,0 +1,184 @@
+"""Refresh saved TechDraw auto-dimensions after a document is reopened.
+
+``export_drawing(dimensions=True)`` creates ``TechDraw::DrawViewDimension``
+objects named ``FCAIDim_*``.  Their projected views are rebuilt by TechDraw's
+asynchronous HLR worker on document restore.  FreeCAD runs the dimensions
+during the restore pass *before* that worker finishes, so they compute zero
+and are not touched again when the view geometry arrives — the saved sheet
+then shows ``0`` (or missing) dimensions until the user recomputes manually.
+
+This module installs a small document observer that watches for those
+dimensions on restored/activated documents and, once the referenced view has
+geometry, enforces and recomputes only the zero-valued ``FCAIDim_*`` objects
+(fast: no re-projection).  It is intentionally limited to freecad-ai's own
+auto-dimension names.
+"""
+
+import time
+
+_POLL_MS = 400
+_MAX_WAIT_S = 120.0
+_DIM_PREFIX = "FCAIDim_"
+
+_pending = {}
+_observer = None
+_timer = None
+
+
+def _dimension_value(dim) -> float:
+    try:
+        return float(dim.getRawValue())
+    except Exception:
+        return 0.0
+
+
+def _referenced_view(dim):
+    refs = getattr(dim, "References2D", None) or []
+    try:
+        if refs and refs[0]:
+            return refs[0][0]
+    except Exception:
+        return None
+    return None
+
+
+def _view_has_geometry(view) -> bool:
+    for method_name in ("getVisibleEdges", "getVisibleVertexes",
+                        "getHiddenEdges", "getHiddenVertexes"):
+        method = getattr(view, method_name, None)
+        if method is None:
+            continue
+        try:
+            if method():
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def dims_needing_refresh(doc):
+    """Return zero-valued FCAIDim objects whose view geometry is now ready."""
+    ready = []
+    try:
+        objects = list(doc.Objects)
+    except Exception:
+        return ready
+    for obj in objects:
+        if getattr(obj, "TypeId", None) != "TechDraw::DrawViewDimension":
+            continue
+        if not str(getattr(obj, "Name", "")).startswith(_DIM_PREFIX):
+            continue
+        if _dimension_value(obj) > 1e-9:
+            continue
+        view = _referenced_view(obj)
+        if view is not None and _view_has_geometry(view):
+            ready.append(obj)
+    return ready
+
+
+def _refresh_doc(doc) -> None:
+    dims = dims_needing_refresh(doc)
+    if not dims:
+        return
+    for dim in dims:
+        try:
+            dim.enforceRecompute()
+        except Exception:
+            try:
+                dim.touch()
+            except Exception:
+                pass
+    try:
+        doc.recompute(dims)
+    except Exception:
+        try:
+            doc.recompute()
+        except Exception:
+            pass
+
+
+def _tick():
+    now = time.monotonic()
+    for name in list(_pending):
+        deadline = _pending[name]
+        doc = None
+        try:
+            import FreeCAD as App
+            doc = App.getDocument(name)
+        except Exception:
+            doc = None
+        if doc is None:
+            _pending.pop(name, None)
+            continue
+        try:
+            _refresh_doc(doc)
+        except Exception:
+            pass
+        if _has_unresolved_dims(doc) and now < deadline:
+            continue
+        _pending.pop(name, None)
+    if not _pending and _timer is not None:
+        _timer.stop()
+
+
+def _has_unresolved_dims(doc) -> bool:
+    try:
+        for obj in doc.Objects:
+            if (getattr(obj, "TypeId", None) == "TechDraw::DrawViewDimension"
+                    and str(getattr(obj, "Name", "")).startswith(_DIM_PREFIX)
+                    and _dimension_value(obj) <= 1e-9):
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _schedule(doc) -> None:
+    if doc is None:
+        return
+    name = getattr(doc, "Name", "")
+    if not name:
+        return
+    try:
+        has_dims = any(
+            getattr(obj, "TypeId", None) == "TechDraw::DrawViewDimension"
+            and str(getattr(obj, "Name", "")).startswith(_DIM_PREFIX)
+            for obj in doc.Objects
+        )
+    except Exception:
+        has_dims = False
+    if not has_dims:
+        return
+    _pending[name] = time.monotonic() + _MAX_WAIT_S
+    if _timer is not None and not _timer.isActive():
+        _timer.start()
+
+
+class _DimensionRefreshObserver:
+    def slotFinishRestoreDocument(self, doc):
+        _schedule(doc)
+
+    def slotActivateDocument(self, doc):
+        _schedule(doc)
+
+
+def install() -> bool:
+    """Install the observer and polling timer once per GUI session."""
+    global _observer, _timer
+    if _observer is not None:
+        return True
+    try:
+        from .compat import QtCore
+    except Exception:
+        return False
+    try:
+        import FreeCAD as App
+        _observer = _DimensionRefreshObserver()
+        App.addDocumentObserver(_observer)
+        _timer = QtCore.QTimer()
+        _timer.setInterval(_POLL_MS)
+        _timer.timeout.connect(_tick)
+        return True
+    except Exception:
+        _observer = None
+        return False
