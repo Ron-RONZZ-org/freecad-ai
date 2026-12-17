@@ -11,6 +11,10 @@ import re
 
 from ..i18n import translate
 
+# QTextDocument resource name of the copy icon embedded in message headers.
+# ChatDockWidget registers a tinted QImage under this URL for its document.
+COPY_ICON_RESOURCE = "fcai-icon-copy"
+
 # Match ```python ... ``` code blocks
 CODE_BLOCK_RE = re.compile(r"```(\w*)\n(.*?)```", re.DOTALL)
 
@@ -314,7 +318,9 @@ def render_message(role: str, content, *, reasoning_content: str | None = None,
             f' <a href="copymsg:{encoded}" '
             f'title="{translate("MessageView", "Copy message")}" '
             f'style="text-decoration: none; color: {label_color}; '
-            f'font-weight: normal; font-size: 12px;">&#x29C9;</a>'
+            f'font-weight: normal; font-size: 12px;">'
+            f'<img src="{COPY_ICON_RESOURCE}" width="13" height="13" '
+            f'style="vertical-align: middle;"></a>'
         )
 
     body = thinking_html + formatted_content

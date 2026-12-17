@@ -1289,6 +1289,7 @@ class ChatDockWidget(QDockWidget):
         self._streaming_active = False
         self._stream_start_block = 0
         self._chat_pointer_down = False
+        self._is_loading = False
         self._expanded_blocks = set()
         self._retry_count = 0
         self._anchor_connected = False
@@ -1559,6 +1560,7 @@ class ChatDockWidget(QDockWidget):
         # Track press/release so the streaming re-render can stand down
         # between a link's press and release (see _user_is_interacting).
         self.chat_display.viewport().installEventFilter(self)
+        self._register_message_icons()
         layout.addWidget(self.chat_display, 1)
 
         # ── Attachment strip ──
@@ -1593,20 +1595,26 @@ class ChatDockWidget(QDockWidget):
         self._reference_btn.clicked.connect(self._add_selection_reference)
         btn_layout.addWidget(self._reference_btn)
 
-        self._attach_btn = QPushButton(translate("ChatDockWidget", "Attach"))
-        self._attach_btn.setMaximumHeight(20)
+        self._attach_btn = QPushButton()
+        self._attach_btn.setMaximumHeight(22)
         self._attach_btn.setToolTip(translate("ChatDockWidget", "Attach a file (image, text, or document)"))
+        self._attach_btn.setAccessibleName(translate("ChatDockWidget", "Attach a file"))
         self._attach_btn.clicked.connect(self._attach_file)
         btn_layout.addWidget(self._attach_btn)
 
-        self.send_btn = QPushButton(translate("ChatDockWidget", "Send"))
+        self.send_btn = QPushButton()
         self.send_btn.setMinimumHeight(30)
+        self.send_btn.setIconSize(QtCore.QSize(16, 16))
+        self.send_btn.setToolTip(translate("ChatDockWidget", "Send"))
+        self.send_btn.setAccessibleName(translate("ChatDockWidget", "Send"))
         self.send_btn.setStyleSheet(
             f"QPushButton {{ background-color: {colors['tool_success_border']}; color: white; "
             f"font-weight: bold; padding: 8px 16px; }}"
         )
         self.send_btn.clicked.connect(self._send_message)
         btn_layout.addWidget(self.send_btn)
+        self._update_attach_icon()
+        self._update_send_icon(False)
 
         input_layout.addLayout(btn_layout)
 
@@ -1752,6 +1760,30 @@ class ChatDockWidget(QDockWidget):
             rules.append(color)
         return "QPushButton { " + " ".join(rules) + " }"
 
+    def _register_message_icons(self):
+        """Register the message-header copy icon on the chat document."""
+        from .icons import tinted_pixmap
+        from .message_view import COPY_ICON_RESOURCE
+        colors = _get_theme_colors()
+        image = tinted_pixmap("copy", colors["chat_text"], 16).toImage()
+        self.chat_display.document().addResource(
+            QtGui.QTextDocument.ImageResource,
+            QtCore.QUrl(COPY_ICON_RESOURCE), image)
+
+    def _update_attach_icon(self):
+        from .icons import themed_icon
+        colors = _get_theme_colors()
+        self._attach_btn.setIcon(themed_icon("plus", colors["chat_text"], 16))
+
+    def _update_send_icon(self, loading):
+        from .icons import themed_icon
+        self.send_btn.setIcon(
+            themed_icon("square" if loading else "arrow-up", "#ffffff", 16))
+        tip = (translate("ChatDockWidget", "Stop") if loading
+               else translate("ChatDockWidget", "Send"))
+        self.send_btn.setToolTip(tip)
+        self.send_btn.setAccessibleName(tip)
+
     def _apply_theme(self):
         """Reapply all theme-dependent stylesheets."""
         colors = _get_theme_colors()
@@ -1759,11 +1791,14 @@ class ChatDockWidget(QDockWidget):
         self._resolve_stylesheet_conflict(theme_name)
         self._capture_btn.setStyleSheet(self._capture_btn_stylesheet())
         self.chat_display.setStyleSheet(get_chat_display_stylesheet())
+        self._register_message_icons()
+        self._update_attach_icon()
+        self._update_send_icon(bool(getattr(self, "_is_loading", False)))
         self.input_edit.setStyleSheet(
             f"QTextEdit {{ background-color: {colors['chat_bg']}; color: {colors['chat_text']}; "
             f"border: 1px solid {colors['chat_border']}; }}"
         )
-        if not self.send_btn.isEnabled():
+        if getattr(self, "_is_loading", False):
             # Loading state
             self.send_btn.setStyleSheet(
                 f"QPushButton {{ background-color: {colors['system_label']}; color: white; "
@@ -3649,6 +3684,7 @@ class ChatDockWidget(QDockWidget):
     def _set_loading(self, loading):
         """Enable/disable input while LLM is processing."""
         colors = _get_theme_colors()
+        self._is_loading = loading
         self.send_btn.setEnabled(True)
         self.input_edit.setReadOnly(loading)
         # Starting a new chat or loading one mid-turn replaces the document
@@ -3658,14 +3694,13 @@ class ChatDockWidget(QDockWidget):
             btn = getattr(self, attr, None)
             if btn is not None:
                 btn.setEnabled(not loading)
+        self._update_send_icon(loading)
         if loading:
-            self.send_btn.setText("Stop")
             self.send_btn.setStyleSheet(
                 f"QPushButton {{ background-color: {colors['system_label']}; color: white; "
                 f"font-weight: bold; padding: 8px 16px; }}"
             )
         else:
-            self.send_btn.setText(translate("ChatDockWidget", "Send"))
             self.send_btn.setStyleSheet(
                 f"QPushButton {{ background-color: {colors['tool_success_border']}; color: white; "
                 f"font-weight: bold; padding: 8px 16px; }}"

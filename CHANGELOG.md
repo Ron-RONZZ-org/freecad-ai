@@ -54,6 +54,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Chat dock buttons use proper icons.** The hand-drawn two-square copy glyph
+  in message headers is replaced by a bundled Lucide `copy` SVG (ISC licence,
+  files under `resources/icons/lucide/` with the licence text); the Attach
+  and Send buttons now show a `+` and an up-arrow, with the Stop state shown
+  as a square. Icons are recoloured for the active FreeCAD theme.
+
 - **DeepSeek thinking requests no longer send `temperature`.** DeepSeek ignores
   temperature while thinking, so the client omits the field when thinking is
   enabled (it is still sent for the thinking-off loop).
@@ -80,7 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   user line), markdown (headings, lists, links, quotes, code) is rendered
   during streaming and on re-render, long lines/code wrap in the dock, and
   streaming bubbles use the active FreeCAD theme. Thinking and tool outputs
-  expand/collapse on click, every message has a two-square copy icon, and
+  expand/collapse on click, every message has a copy icon (Lucide SVG,
+  ISC-licensed, recoloured to the active theme), and
   streaming/rerender preserve the scroll position unless the view was already
   at the bottom.
 

@@ -6,9 +6,10 @@ from freecad_ai.ui import message_view as mv
 
 
 class TestMessageBlock:
-    def test_copy_icon_is_two_squares_not_text(self):
+    def test_copy_icon_is_an_image_not_a_glyph(self):
         html = mv.render_message("assistant", "hello")
-        assert "&#x29C9;" in html
+        assert "&#x29C9;" not in html
+        assert f'<img src="{mv.COPY_ICON_RESOURCE}"' in html
         assert "Copy message" in html
         encoded = base64.b64encode(b"hello").decode()
         assert f'href="copymsg:{encoded}"' in html

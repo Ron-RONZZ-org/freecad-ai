@@ -315,6 +315,7 @@ class TestStreamingResponsiveness:
         w = SimpleNamespace(
             send_btn=MagicMock(), input_edit=MagicMock(),
             _new_chat_btn=MagicMock(), _load_chat_btn=MagicMock(),
+            _update_send_icon=MagicMock(),
         )
         cw.ChatDockWidget._set_loading(w, True)
         w._new_chat_btn.setEnabled.assert_called_with(False)
