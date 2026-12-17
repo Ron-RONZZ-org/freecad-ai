@@ -24,10 +24,14 @@ search, optimisation, macro runner, reranker).
   `QtMainThreadToolExecutor`; `run_on_main(fn)` dispatches from a worker
   thread; `current_thread_interrupted()` supports cancellation.
 - **`drawing_tools.py`** — `export_drawing` creates a TechDraw page from
-  explicit `objects` (no implicit all-visible export; requires GUI), waits
-  for asynchronous TechDraw HLR/auto-distribution to settle while pumping Qt
-  events, and fails rather than exporting an incomplete sheet. Relative
-  export filenames resolve under the configured Export path.
+  explicit `objects` (no implicit all-visible export; requires GUI). It
+  samples source edges to choose a standard scale/spacing that fits the
+  template's free area (excluding the title block) **before** HLR, waits for
+  asynchronous TechDraw HLR/auto-distribution while pumping Qt events, centres
+  the group, and fails rather than exporting an incomplete sheet. `formats`
+  writes PDF and/or SVG from one projection pass; compatible generated
+  pages/groups are reused without re-running HLR. Relative export filenames
+  resolve under the configured Export path.
 - **`progress.py`** — thread-local `progress_context(callback)` /
   `report_progress(message)` for long-running main-thread handlers; the chat
   dock renders progress inside the live tool card (no-op when unset).

@@ -209,15 +209,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   old placeholder behaviour, rather than recording a false negative.
   Test Connection still performs the same probe for a manual check.
 
-- **TechDraw drawings no longer export blank or with a single misplaced
-  view.** `export_drawing` now waits (while pumping Qt events so the GUI
-  stays responsive) for TechDraw's asynchronous HLR projections and group
-  auto-distribution to finish before exporting, and fails with an actionable
-  error instead of writing an incomplete sheet. While waiting, the live tool
-  card shows a progress line (views ready / elapsed seconds) so a long
-  projection on complex models does not look like a freeze; the real-GUI
-  integration test now checks that all requested views have geometry, are
-  aligned, and that the sheet actually contains projected paths.
+- **TechDraw drawings no longer export blank, oversized or with a single
+  misplaced view.** `export_drawing` now waits (while pumping Qt events so
+  the GUI stays responsive) for TechDraw's asynchronous HLR projections and
+  group auto-distribution to finish before exporting, and fails with an
+  actionable error instead of writing an incomplete sheet. It estimates the
+  projected layout from sampled source edges **before** HLR, picks a standard
+  scale (1:2, 1:5, …) and spacing that fit the template's free drawing area
+  (excluding the title block and its labels), centres the views there, and
+  updates the template Scale field. `export_drawing` also accepts `formats`
+  (e.g. `["pdf", "svg"]`) to write multiple formats from one projection pass,
+  and reuses an existing compatible generated page/group without recomputing
+  projections. While waiting, the live tool card shows a progress line (views
+  ready / elapsed seconds) so a long projection on complex models does not
+  look like a freeze; the real-GUI integration test now checks that all
+  requested views have geometry, are aligned, and that the sheet actually
+  contains projected paths.
 
 - **Several files attach in one drop, paste or file-picker selection.**
   The drop and paste handlers stopped at the first URL and the picker

@@ -20,8 +20,8 @@ class TestToolDefinition:
     def test_parameters(self):
         names = [p.name for p in dt.EXPORT_DRAWING.parameters]
         required = [p.name for p in dt.EXPORT_DRAWING.parameters if p.required]
-        assert required == ["format", "filename", "objects"]
-        for name in ("template", "views", "scale",
+        assert required == ["filename", "objects"]
+        for name in ("format", "formats", "template", "views", "scale",
                      "projection", "title_block", "page_name"):
             assert name in names
         fmt = next(p for p in dt.EXPORT_DRAWING.parameters if p.name == "format")
@@ -302,6 +302,162 @@ class TestHandler:
         with pytest.raises(ValueError, match="Unknown projection view"):
             dt._handle_export_drawing(
                 "svg", "x.svg", objects=["Box"], views=["Bogus"])
+
+
+class TestMultiFormatAndReuse:
+    def _count(self, doc, type_id):
+        return sum(1 for o in doc.Objects if o.TypeId == type_id)
+
+    def test_multiple_formats_export_from_one_page_and_group(
+            self, gui, doc, tmp_path):
+        target = tmp_path / "sheet.pdf"
+        result = dt._handle_export_drawing(
+            "", str(target), objects=["Box"], views=["Front", "Top"],
+            formats=["pdf", "svg"], page_name="Multi")
+        assert result.success, result.error
+        assert result.data["formats"] == ["pdf", "svg"]
+        assert result.data["reused"] is False
+        assert (tmp_path / "sheet.pdf").is_file()
+        assert (tmp_path / "sheet.svg").is_file()
+        assert set(result.data["files"]) == {"pdf", "svg"}
+        assert result.data["files"]["pdf"].endswith("sheet.pdf")
+        assert result.data["files"]["svg"].endswith("sheet.svg")
+        assert self._count(doc, "TechDraw::DrawPage") == 1
+        assert self._count(doc, "TechDraw::DrawProjGroup") == 1
+        assert len(gui) == 2
+        assert gui[0][1] is gui[1][1]
+
+    def test_second_identical_call_reuses_page_and_group(
+            self, gui, doc, tmp_path):
+        first = dt._handle_export_drawing(
+            "pdf", str(tmp_path / "one.pdf"), objects=["Box"],
+            views=["Front", "Top", "Right"], page_name="Reusable")
+        assert first.success, first.error
+        pages_before = self._count(doc, "TechDraw::DrawPage")
+        groups_before = self._count(doc, "TechDraw::DrawProjGroup")
+        second = dt._handle_export_drawing(
+            "svg", str(tmp_path / "two.svg"), objects=["Box"],
+            views=["Front", "Top", "Right"], page_name="Reusable")
+        assert second.success, second.error
+        assert second.data["reused"] is True
+        assert self._count(doc, "TechDraw::DrawPage") == pages_before
+        assert self._count(doc, "TechDraw::DrawProjGroup") == groups_before
+        assert second.data["page"] == first.data["page"]
+        assert second.data["proj_group"] == first.data["proj_group"]
+        assert gui[0][1] is gui[1][1]
+
+    def test_reuse_updates_title_block_without_reprojecting(
+            self, gui, doc, tmp_path):
+        first = dt._handle_export_drawing(
+            "pdf", str(tmp_path / "one.pdf"), objects=["Box"],
+            views=["Front"], title_block={"title": "Old"},
+            page_name="TitleReuse")
+        assert first.success, first.error
+        template = next(o for o in doc.Objects
+                        if o.TypeId == "TechDraw::DrawSVGTemplate")
+        second = dt._handle_export_drawing(
+            "svg", str(tmp_path / "two.svg"), objects=["Box"],
+            views=["Front"], title_block={"title": "New"},
+            page_name="TitleReuse")
+        assert second.success, second.error
+        assert second.data["reused"] is True
+        assert template.EditableTexts["title"] == "New"
+        assert self._count(doc, "TechDraw::DrawPage") == 1
+
+    def test_different_scale_creates_a_new_group(self, gui, doc, tmp_path):
+        first = dt._handle_export_drawing(
+            "pdf", str(tmp_path / "one.pdf"), objects=["Box"],
+            views=["Front"], scale=1.0, page_name="ScaleKey")
+        assert first.success, first.error
+        second = dt._handle_export_drawing(
+            "svg", str(tmp_path / "two.svg"), objects=["Box"],
+            views=["Front"], scale=2.0, page_name="ScaleKey")
+        assert second.success, second.error
+        assert second.data["reused"] is False
+        assert self._count(doc, "TechDraw::DrawPage") == 2
+
+    def test_bad_format_in_formats_lists_choices(self, gui, doc, tmp_path):
+        result = dt._handle_export_drawing(
+            "", str(tmp_path / "x.pdf"), objects=["Box"],
+            formats=["pdf", "dxf"])
+        assert result.success is False
+        assert "Use: svg, pdf" in result.error
+
+
+class TestPageLayoutMath:
+    def test_choose_standard_scale_reduces_to_a_conventional_ratio(self):
+        assert dt._choose_page_scale(0.65, 1.0) == 0.5
+        assert dt._choose_page_scale(0.9, 1.0) == 0.5
+        assert dt._choose_page_scale(0.12, 1.0) == 0.1
+        assert dt._choose_page_scale(0.001, 1.0) == 0.001
+
+    def test_scale_text(self):
+        assert dt._format_scale_text(1.0) == "1 : 1"
+        assert dt._format_scale_text(0.5) == "1 : 2"
+        assert dt._format_scale_text(0.2) == "1 : 5"
+        assert dt._format_scale_text(2.0) == "2 : 1"
+
+    def test_output_targets_replace_extension_for_multiple_formats(
+            self, tmp_config_dir, tmp_path, monkeypatch):
+        import freecad_ai.config as config_mod
+        from freecad_ai.config import AppConfig
+        monkeypatch.setattr(config_mod, "_config",
+                            AppConfig(export_dir=str(tmp_path / "exports")))
+        targets = dt._output_targets("sheet.pdf", ["pdf", "svg"])
+        assert targets["pdf"].endswith("sheet.pdf")
+        assert targets["svg"].endswith("sheet.svg")
+        targets = dt._output_targets("my.sheet", ["pdf", "svg"])
+        assert targets["pdf"].endswith("my.sheet.pdf")
+        assert targets["svg"].endswith("my.sheet.svg")
+
+    def test_layout_centres_without_rescaling_after_hlr(self, monkeypatch):
+        from types import SimpleNamespace
+        class _BBEdge:
+            def __init__(self, xmin, ymin, xmax, ymax):
+                self.BoundBox = SimpleNamespace(
+                    XMin=xmin, YMin=ymin, XMax=xmax, YMax=ymax)
+        view = SimpleNamespace(
+            Type="Front", X=0.0, Y=0.0,
+            getVisibleEdges=lambda: [_BBEdge(-38, -65, 38, 65)],
+            getHiddenEdges=lambda: [])
+        group = SimpleNamespace(
+            Views=[view], X=148.5, Y=105.0, Scale=0.5, Name="G")
+        template = SimpleNamespace(
+            Width="297.0 mm", Height="210.0 mm",
+            Template="", EditableTexts={"scale": "1 : 1"})
+        page = SimpleNamespace(Template=template, PageWidth="297.0 mm",
+                               PageHeight="210.0 mm")
+        doc = SimpleNamespace(recompute=lambda: None)
+        monkeypatch.setattr(dt, "_show_and_update_page", lambda p: None)
+        area = (20.0, 66.0, 267.0, 134.0)
+        dt._layout_projection_page(doc, page, group, area)
+        assert group.Scale == 0.5  # never rescaled after HLR
+        assert template.EditableTexts["scale"] == "1 : 2"
+        target_cx = area[0] + area[2] / 2.0
+        target_cy = area[1] + area[3] / 2.0
+        assert abs(group.X - target_cx) < 1e-6
+        assert abs(group.Y - target_cy) < 1e-6
+
+    def test_plan_layout_picks_standard_scale_before_hlr(self, monkeypatch):
+        # Front 83x155, Top 83x80, Right 80x155, iso 79x166; spacing 8.
+        sizes = {
+            "Front": (83.0, 155.0), "Top": (83.0, 80.0),
+            "Right": (80.0, 155.0), "FrontTopRight": (79.0, 166.0),
+        }
+        monkeypatch.setattr(dt, "_projected_view_sizes",
+                            lambda sources, views: sizes)
+        template = SimpleNamespace(Width="297.0 mm", Height="210.0 mm",
+                                   Template="")
+        page = SimpleNamespace(Template=template, PageWidth="297.0 mm",
+                               PageHeight="210.0 mm")
+        scale, spacing, area = dt._plan_projection_layout(
+            page, [], ["Front", "Top", "Right", "FrontTopRight"],
+            "First angle", 1.0)
+        assert scale in (0.5, 0.2)
+        assert spacing in (8.0, 5.0, 3.0)
+        assert area in [(20.0, 66.0, 267.0, 134.0),
+                        (20.0, 10.0, 87.0, 190.0),
+                        (10.0, 10.0, 277.0, 190.0)]
 
 
 class TestExportPathResolution:
