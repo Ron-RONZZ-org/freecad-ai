@@ -30,7 +30,8 @@ except ImportError:
         pytest.skip("PySide6/PySide2 not available", allow_module_level=True)
 
 from freecad_ai.config import AppConfig, ProviderConfig  # noqa: E402
-from freecad_ai.ui.settings_pages.provider_page import ProviderPage  # noqa: E402
+from freecad_ai.ui.settings_pages.profile_page import ProfilePage  # noqa: E402
+from freecad_ai.ui.settings_pages.utility_page import UtilityPage  # noqa: E402
 
 
 def _cfg():
@@ -51,40 +52,42 @@ def _cfg():
 def _bind_helpers(fake):
     """The status formatters are the code under test — the fake self must
     carry the real ones, not MagicMock stand-ins."""
-    fake._probe_running_text = ProviderPage._probe_running_text
-    fake._probe_result_text = ProviderPage._probe_result_text
+    fake._probe_running_text = UtilityPage._probe_running_text
+    fake._probe_result_text = UtilityPage._probe_result_text
 
 
 def _fake_rerank_dialog(cfg, selection, monkeypatch):
     """A fake self carrying only what _test_reranker touches."""
     monkeypatch.setattr(
-        "freecad_ai.ui.settings_pages.provider_page._TestRerankerThread",
+        "freecad_ai.ui.settings_pages.utility_page._TestRerankerThread",
         lambda *a, **kw: mock.MagicMock())
     monkeypatch.setattr(
-        "freecad_ai.ui.settings_pages.provider_page.get_config", lambda: cfg)
+        "freecad_ai.ui.settings_pages.utility_page.get_config", lambda: cfg)
     fake = mock.MagicMock()
     fake._cfg = cfg
-    fake.section.profiles.return_value = cfg.profiles
-    fake.section.active_label.return_value = cfg.active_profile
-    fake.section.utility_selection.return_value = selection
+    fake._profile_source = None
+    fake.utility_selection.return_value = selection
     _bind_helpers(fake)
+    fake._resolve_profile_for_rerank = (
+        lambda: UtilityPage._resolve_profile_for_rerank(fake))
     return fake
 
 
 def _fake_connection_dialog(cfg, displayed, monkeypatch):
     """A fake self carrying only what _test_connection touches."""
     monkeypatch.setattr(
-        "freecad_ai.ui.settings_pages.provider_page._TestConnectionThread",
+        "freecad_ai.ui.settings_pages.profile_page._TestConnectionThread",
         lambda *a, **kw: mock.MagicMock())
     monkeypatch.setattr(
-        "freecad_ai.ui.settings_pages.provider_page.get_config", lambda: cfg)
+        "freecad_ai.ui.settings_pages.profile_page.get_config", lambda: cfg)
     fake = mock.MagicMock()
     fake._cfg = cfg
-    fake.section.current_label.return_value = displayed
-    fake.section.current_profile.return_value = ProviderConfig(
+    fake._current_profile_label = displayed
+    fake.editor.current_profile.return_value = ProviderConfig(
         name="anthropic", base_url="https://api.anthropic.com", api_key="",
         model="claude-sonnet-4-6")
-    _bind_helpers(fake)
+    fake._probe_running_text = ProfilePage._probe_running_text
+    fake._probe_result_text = ProfilePage._probe_result_text
     return fake
 
 
@@ -94,7 +97,7 @@ class TestRerankerProbeNamesProfile:
         cfg = _cfg()
         fake = _fake_rerank_dialog(cfg, "rerank-ollama", monkeypatch)
 
-        ProviderPage._test_reranker(fake)
+        UtilityPage._test_reranker(fake)
 
         assert fake._rerank_test_status.setText.call_args[0][0] == \
             'Testing "rerank-ollama"...'
@@ -104,7 +107,7 @@ class TestRerankerProbeNamesProfile:
         cfg = _cfg()
         fake = _fake_rerank_dialog(cfg, "", monkeypatch)
 
-        ProviderPage._test_reranker(fake)
+        UtilityPage._test_reranker(fake)
 
         assert fake._rerank_test_status.setText.call_args[0][0] == \
             'Testing "moonshot"...'
@@ -113,9 +116,9 @@ class TestRerankerProbeNamesProfile:
             self, monkeypatch):
         cfg = _cfg()
         fake = _fake_rerank_dialog(cfg, "rerank-ollama", monkeypatch)
-        ProviderPage._test_reranker(fake)
+        UtilityPage._test_reranker(fake)
 
-        ProviderPage._on_rerank_test_finished(fake, True, "Picked: a, b")
+        UtilityPage._on_rerank_test_finished(fake, True, "Picked: a, b")
 
         assert fake._rerank_test_status.setText.call_args[0][0] == \
             '"rerank-ollama": OK — Picked: a, b'
@@ -124,9 +127,9 @@ class TestRerankerProbeNamesProfile:
             self, monkeypatch):
         cfg = _cfg()
         fake = _fake_rerank_dialog(cfg, "rerank-ollama", monkeypatch)
-        ProviderPage._test_reranker(fake)
+        UtilityPage._test_reranker(fake)
 
-        ProviderPage._on_rerank_test_finished(fake, False, "call failed")
+        UtilityPage._on_rerank_test_finished(fake, False, "call failed")
 
         assert fake._rerank_test_status.setText.call_args[0][0] == \
             '"rerank-ollama": Error: call failed'
@@ -138,7 +141,7 @@ class TestConnectionProbeNamesProfile:
         cfg = _cfg()
         fake = _fake_connection_dialog(cfg, "New profile", monkeypatch)
 
-        ProviderPage._test_connection(fake)
+        ProfilePage._test_connection(fake)
 
         assert fake.test_status.setText.call_args[0][0] == \
             'Testing "New profile"...'
@@ -147,9 +150,9 @@ class TestConnectionProbeNamesProfile:
         """The #401-on-a-new-profile case from the GUI pass."""
         cfg = _cfg()
         fake = _fake_connection_dialog(cfg, "New profile", monkeypatch)
-        ProviderPage._test_connection(fake)
+        ProfilePage._test_connection(fake)
 
-        ProviderPage._on_test_finished(fake, False, "HTTP 401: Unauthorized")
+        ProfilePage._on_test_finished(fake, False, "HTTP 401: Unauthorized")
 
         assert fake.test_status.setText.call_args[0][0] == \
             '"New profile": Failed: HTTP 401: Unauthorized'
@@ -157,9 +160,9 @@ class TestConnectionProbeNamesProfile:
     def test_success_names_the_displayed_profile(self, monkeypatch):
         cfg = _cfg()
         fake = _fake_connection_dialog(cfg, "moonshot", monkeypatch)
-        ProviderPage._test_connection(fake)
+        ProfilePage._test_connection(fake)
 
-        ProviderPage._on_test_finished(fake, True, "Connected! Response: hello")
+        ProfilePage._on_test_finished(fake, True, "Connected! Response: hello")
 
         assert fake.test_status.setText.call_args[0][0] == \
             '"moonshot": Connected! Response: hello'
@@ -168,11 +171,11 @@ class TestConnectionProbeNamesProfile:
         """Switching profiles mid-probe must not relabel the result."""
         cfg = _cfg()
         fake = _fake_connection_dialog(cfg, "New profile", monkeypatch)
-        ProviderPage._test_connection(fake)
+        ProfilePage._test_connection(fake)
 
         # user switched while testing
         fake.section.current_label.return_value = "moonshot"
-        ProviderPage._on_test_finished(fake, False, "HTTP 401: Unauthorized")
+        ProfilePage._on_test_finished(fake, False, "HTTP 401: Unauthorized")
 
         assert fake.test_status.setText.call_args[0][0] == \
             '"New profile": Failed: HTTP 401: Unauthorized'
@@ -185,15 +188,15 @@ class TestUnnamedProfileDegradesToPlainText:
         cfg = _cfg()
         fake = _fake_connection_dialog(cfg, "", monkeypatch)
 
-        ProviderPage._test_connection(fake)
+        ProfilePage._test_connection(fake)
 
         assert fake.test_status.setText.call_args[0][0] == "Testing..."
 
     def test_result_without_a_label(self, monkeypatch):
         cfg = _cfg()
         fake = _fake_connection_dialog(cfg, "", monkeypatch)
-        ProviderPage._test_connection(fake)
+        ProfilePage._test_connection(fake)
 
-        ProviderPage._on_test_finished(fake, False, "boom")
+        ProfilePage._on_test_finished(fake, False, "boom")
 
         assert fake.test_status.setText.call_args[0][0] == "Failed: boom"

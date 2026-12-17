@@ -1368,6 +1368,7 @@ class TestCompactionThreshold:
         c.utility_profiles = {"compaction": "cheap"}
         return c
 
+
     def test_comes_from_the_active_profile_not_the_compaction_one(self):
         from freecad_ai.config import compaction_threshold
         assert compaction_threshold(self._cfg()) == 150000
@@ -1379,42 +1380,55 @@ class TestCompactionThreshold:
         assert compaction_threshold(c) == 20000
 
 
-class TestFallbackProfiles:
-    """#104: one global ordered list of profiles to try."""
+class TestProfileOrder:
+    """The profile list order IS the fallback chain (#104, profile list UI)."""
 
-    def _data(self, fallback):
-        return {
-            "profiles": {"chat": {"name": "anthropic"},
-                         "local": {"name": "ollama"},
-                         "cloud": {"name": "openai"}},
+    def _data(self, fallback=None, order=("chat", "local", "cloud")):
+        data = {
+            "profiles": {label: {"name": n} for label, n in (
+                ("chat", "anthropic"), ("local", "ollama"),
+                ("cloud", "openai"))},
             "active_profile": "chat",
-            "fallback_profiles": fallback,
         }
+        data["profiles"] = {label: data["profiles"][label] for label in order}
+        if fallback is not None:
+            data["fallback_profiles"] = fallback
+        return data
 
-    def test_defaults_to_empty(self):
-        assert AppConfig().fallback_profiles == []
+    def test_the_active_profile_is_first(self):
+        c = AppConfig.from_dict(self._data())
+        assert list(c.profiles) == ["chat", "local", "cloud"]
+
+    def test_legacy_fallback_list_becomes_the_profile_order(self):
+        c = AppConfig.from_dict(self._data(["cloud", "local"]))
+        assert list(c.profiles) == ["chat", "cloud", "local"]
+
+    def test_legacy_unknown_labels_are_ignored(self):
+        c = AppConfig.from_dict(self._data(["gone", "local"]))
+        assert list(c.profiles) == ["chat", "local", "cloud"]
+
+    def test_legacy_duplicates_keep_the_first(self):
+        c = AppConfig.from_dict(self._data(["local", "cloud", "local"]))
+        assert list(c.profiles) == ["chat", "local", "cloud"]
 
     def test_order_survives_a_save(self, tmp_config_dir):
         c = AppConfig.from_dict(self._data(["cloud", "local"]))
         save_config(c)
-        assert load_config().fallback_profiles == ["cloud", "local"]
+        assert list(load_config().profiles) == ["chat", "cloud", "local"]
 
-    def test_unknown_labels_are_dropped_with_a_warning(self, caplog):
-        c = AppConfig.from_dict(self._data(["gone", "local"]))
-        assert c.fallback_profiles == ["local"]
-        assert 'fallback profile "gone" dropped — no such profile' in caplog.text
-
-    def test_duplicates_keep_the_first(self):
-        c = AppConfig.from_dict(self._data(["local", "cloud", "local"]))
-        assert c.fallback_profiles == ["local", "cloud"]
-
-    def test_the_active_profile_is_kept(self):
-        c = AppConfig.from_dict(self._data(["chat", "local"]))
-        assert c.fallback_profiles == ["chat", "local"]
+    def test_the_active_profile_is_moved_to_the_front(self):
+        c = AppConfig.from_dict(self._data(
+            order=("local", "cloud", "chat"), fallback=[]))
+        assert list(c.profiles)[0] == c.active_profile == "chat"
 
     @pytest.mark.parametrize("bad", ["local", None, {"a": 1}, [["x"]]])
-    def test_a_malformed_value_loads_as_empty_or_filtered(self, bad):
-        assert AppConfig.from_dict(self._data(bad)).fallback_profiles == []
+    def test_a_malformed_legacy_list_is_ignored(self, bad):
+        c = AppConfig.from_dict(self._data(bad))
+        assert list(c.profiles) == ["chat", "local", "cloud"]
+
+    def test_no_fallback_field_is_written_anymore(self):
+        c = AppConfig.from_dict(self._data(["cloud", "local"]))
+        assert "fallback_profiles" not in c.to_dict()
 
 
 class TestProfileCapabilities:

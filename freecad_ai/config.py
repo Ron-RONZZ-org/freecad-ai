@@ -541,18 +541,26 @@ def _join(path: str, part) -> str:
     return f"{path}.{part}" if path else str(part)
 
 
-def _clean_fallback_profiles(labels, profiles) -> list:
-    """Known labels only, first occurrence kept, order preserved (#104)."""
-    if not isinstance(labels, list):
-        return []
-    clean = []
-    for label in labels:
-        if not isinstance(label, str) or label not in profiles:
-            logger.warning('fallback profile "%s" dropped — no such profile',
-                           label)
-        elif label not in clean:
-            clean.append(label)
-    return clean
+def _order_profiles(profiles: dict, active: str, legacy_fallback) -> dict:
+    """Order profiles for the top-to-bottom fallback chain.
+
+    The profile list's order IS the fallback order and the first entry is
+    the default (active) profile. Older configs carried a separate
+    ``fallback_profiles`` list (#104); preserve the intent of such a config
+    by ordering [active] + old fallback entries + the remaining profiles.
+    """
+    ordered = []
+    if active in profiles:
+        ordered.append(active)
+    if isinstance(legacy_fallback, list):
+        for label in legacy_fallback:
+            if (isinstance(label, str) and label in profiles
+                    and label not in ordered):
+                ordered.append(label)
+    for label in profiles:
+        if label not in ordered:
+            ordered.append(label)
+    return {label: profiles[label] for label in ordered}
 
 
 def profile_supports_vision(profile) -> bool:
@@ -580,15 +588,13 @@ def profile_supports_tools(profile) -> bool:
 
 @dataclass
 class AppConfig:
-    profiles: dict = field(default_factory=dict)      # label -> ProviderConfig
-    active_profile: str = ""                          # label chat uses
+    # label -> ProviderConfig, in fallback order: the first entry is the
+    # default (chat / active) profile, and a turn that cannot reach one
+    # profile tries the next down the list (#104).
+    profiles: dict = field(default_factory=dict)
+    active_profile: str = ""                          # label chat uses (always profiles[0])
     provider_keys: dict = field(default_factory=dict) # vendor -> default api key
     utility_profiles: dict = field(default_factory=dict)  # utility -> label
-    # Profiles to try, in order, when the chat profile can't answer (#104).
-    # Walked once per turn. Empty = off. The active profile may appear
-    # here; it is skipped at run time, so switching the active profile
-    # never rewrites this list.
-    fallback_profiles: list = field(default_factory=list)
     mode: str = "plan"  # "plan" or "act"
     max_tokens: int = 4096
     context_window: int = 64000  # tokens — compaction triggers above this
@@ -785,6 +791,9 @@ class AppConfig:
         dangling ``active_profile`` resolves rather than raising. Cheap
         and idempotent, so the ``provider`` property can call it on every
         access and never hand back a KeyError.
+
+        Invariant: the active/default profile is first in ``profiles``,
+        because the list order is the fallback order.
         """
         if not self.profiles:
             default = ProviderConfig()
@@ -792,6 +801,11 @@ class AppConfig:
             self.active_profile = default.name
         if self.active_profile not in self.profiles:
             self.active_profile = next(iter(self.profiles))
+        first = next(iter(self.profiles))
+        if first != self.active_profile:
+            order = [self.active_profile] + [
+                label for label in self.profiles if label != self.active_profile]
+            self.profiles = {label: self.profiles[label] for label in order}
 
     @property
     def provider(self) -> ProviderConfig:
@@ -846,6 +860,9 @@ class AppConfig:
     @classmethod
     def from_dict(cls, data: dict) -> "AppConfig":
         data = dict(data)  # never mutate the caller's parsed JSON
+        # Pre-profile-list configs had a separate fallback list (#104);
+        # migrate it into the profile ordering below.
+        legacy_fallback = data.pop("fallback_profiles", None)
         legacy_provider = data.pop("provider", None)
         if not isinstance(legacy_provider, dict):
             # Malformed legacy "provider" (e.g. a bad config.json hand-edit):
@@ -878,8 +895,10 @@ class AppConfig:
         if not raw_profiles:
             cls._migrate_flat_provider(cfg, legacy_provider or {}, data)
         cls._adopt_legacy_capabilities(cfg, data)
-        cfg.fallback_profiles = _clean_fallback_profiles(
-            cfg.fallback_profiles, cfg.profiles)
+        cfg.profiles = _order_profiles(
+            cfg.profiles, cfg.active_profile, legacy_fallback)
+        if cfg.active_profile not in cfg.profiles and cfg.profiles:
+            cfg.active_profile = next(iter(cfg.profiles))
         return cfg
 
     @staticmethod

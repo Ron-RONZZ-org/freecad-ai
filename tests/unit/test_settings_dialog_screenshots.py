@@ -43,33 +43,28 @@ except ImportError:
 from freecad_ai.ui.settings_dialog import SettingsDialog  # noqa: E402
 
 # Which shot shows which group, from the captions in Configuration.md.
-# A group in two shots means both have to be retaken. Retaken 2026-09-27
-# for #101's four-page split: the three shots are equal-sized scroll tiles
-# over the one scrollable dialog, so a group whose box straddles a tile
-# boundary lands in both neighbouring shots. Retaken 2026-09-28 for #104's
-# fallback group, which pushed Behavior wholly into the second shot and
-# Skills wholly into the third. Retaken 2026-11-16 for #139: the external
-# agent box made the dialog four tiles tall; -3 is scrolled to Skills, -4
-# to the bottom. Retaken 2026-11-20 (-2 and -3 only) for the Saved Files
-# group: -2 is scrolled to Limits, -3 to Tool Reranking, so no group falls
-# in the gap the 212 px push would otherwise open between them.
+# The Settings dialog now has four tabs (Global, Profile, Connect, MCP), so
+# the old scroll-tile screenshots (settings-dialog*.png) no longer match it:
+# retake one screenshot per tab -- settings-global.png, settings-profile.png,
+# settings-connect.png, settings-mcp.png -- and update the map below and
+# RECORDED in the same commit. Until then this tripwire still records the
+# inventory of every group box so a widget change is never silent.
 WIKI_IMAGE = {
-    "LLM Provider": ("settings-dialog.png",),
-    "Utility models": ("settings-dialog.png",),
-    "Fallback when the chat model can't be reached": ("settings-dialog.png",),
-    "Model Parameters": ("settings-dialog.png",),
-    "Limits": ("settings-dialog.png", "settings-dialog-2.png"),
-    "Behavior": ("settings-dialog-2.png",),
-    "Saved Files": ("settings-dialog-2.png",),
-    "System Prompt": ("settings-dialog-2.png",),
-    "Tool Reranking": ("settings-dialog-2.png", "settings-dialog-3.png"),
-    "User Tools": ("settings-dialog-3.png",),
-    "Skills": ("settings-dialog-3.png",),
-    "Hooks": ("settings-dialog-3.png", "settings-dialog-4.png"),
-    "Editor": ("settings-dialog-3.png", "settings-dialog-4.png"),
-    "MCP Servers": ("settings-dialog-3.png", "settings-dialog-4.png"),
-    "Built-in MCP Server": ("settings-dialog-4.png",),
-    "Connect an external agent": ("settings-dialog-4.png",),
+    "LLM Provider": ("settings-profile.png",),
+    "Model Parameters": ("settings-profile.png",),
+    "Limits": ("settings-global.png",),
+    "Behavior": ("settings-global.png",),
+    "Saved Files": ("settings-global.png",),
+    "System Prompt": ("settings-global.png",),
+    "Utility models": ("settings-global.png",),
+    "Tool Reranking": ("settings-global.png",),
+    "User Tools": ("settings-global.png",),
+    "Skills": ("settings-global.png",),
+    "Hooks": ("settings-global.png",),
+    "Editor": ("settings-global.png",),
+    "MCP Servers": ("settings-mcp.png",),
+    "Built-in MCP Server": ("settings-mcp.png",),
+    "Connect an external agent": ("settings-connect.png",),
 }
 
 # Checkbox labels are spelled out because they are what a reader compares
@@ -77,33 +72,22 @@ WIKI_IMAGE = {
 # appearing or leaving without pinning every string in the dialog.
 RECORDED = {
     "LLM Provider": {
-        # spins: 1 -- "Compact above" joined the group in #103.
-        # combos: 3 -- the editable "Thinking" combo joined it in #108.
-        "checkboxes": ("Use this profile for chat", "Model supports vision"),
-        "combos": 3, "spins": 1, "fields": 3, "buttons": 4},
-    "Utility models": {
-        # buttons: 1, not 0 -- Test Reranker moved into this group, beside
-        # the Reranker dropdown it tests, in #101's Task 7.
-        "checkboxes": (), "combos": 4, "spins": 0, "fields": 0, "buttons": 1},
-    "Fallback when the chat model can't be reached": {
-        # The list itself is a QListWidget, not counted; the combo picks
-        # the profile that Add appends, then Add / Remove / Up / Down (#104).
-        "checkboxes": (), "combos": 1, "spins": 0, "fields": 0, "buttons": 4},
+        # The profile list moved out of the group into the Profile tab's
+        # left pane; the form keeps only the per-profile fields.
+        "checkboxes": ("Model supports vision",),
+        "combos": 2, "spins": 1, "fields": 3, "buttons": 1},
     "Model Parameters": {
-        # spins: 0, not 4 -- the four spin boxes moved into BehaviorPage's
-        # own Limits group in #101's Task 6.
         "checkboxes": (), "combos": 0, "spins": 0, "fields": 0, "buttons": 3},
+    "Utility models": {
+        "checkboxes": (), "combos": 4, "spins": 0, "fields": 0, "buttons": 1},
     "Limits": {
-        "checkboxes": (), "combos": 0, "spins": 4, "fields": 0, "buttons": 0},
+        # spins: 5 -- doom-loop repeat limit and execution timeout joined.
+        "checkboxes": (), "combos": 0, "spins": 5, "fields": 0, "buttons": 0},
     "Saved Files": {
-        # Retention: conversations, session logs, backups, age in days.
         "checkboxes": (), "combos": 0, "spins": 4, "fields": 0, "buttons": 0},
     "System Prompt": {
         "checkboxes": (), "combos": 0, "spins": 0, "fields": 0, "buttons": 1},
     "Behavior": {
-        # "Model supports tool calling" -> "Use tool calling" -- relabelled
-        # in #101's Task 6 (BehaviorPage) since the checkbox now also
-        # covers providers that never claimed to support it.
         "checkboxes": (
             "Use tool calling (uncheck to fall back to code "
             "generation)",
@@ -116,18 +100,13 @@ RECORDED = {
         ),
         "combos": 3, "spins": 0, "fields": 0, "buttons": 0},
     "Tool Reranking": {
-        # buttons: 0, not 1 -- Test Reranker moved outside the group box
-        # in #101's Task 5 (ToolsPage), directly under the page instead of
-        # inside this group's own layout.
         "checkboxes": (), "combos": 1, "spins": 1, "fields": 1, "buttons": 0},
     "MCP Servers": {
         "checkboxes": (), "combos": 0, "spins": 0, "fields": 0, "buttons": 3},
     "Built-in MCP Server": {
-        # The autostart checkbox joined in #139.
         "checkboxes": ("Start the MCP server when FreeCAD starts",),
         "combos": 0, "spins": 0, "fields": 4, "buttons": 2},
     "Connect an external agent": {
-        # #139: URL / header / command fields, four Copy buttons + Reset.
         "checkboxes": (), "combos": 1, "spins": 0, "fields": 3, "buttons": 5},
     "Editor": {
         "checkboxes": (
@@ -138,8 +117,6 @@ RECORDED = {
     "User Tools": {
         "checkboxes": ("Also scan FreeCAD macro directory",),
         "combos": 0, "spins": 0, "fields": 0, "buttons": 5},
-    # buttons: 3 -- Browse... joined with the extra skill folders box (Agent
-    # Skills compat).
     "Skills": {
         "checkboxes": (), "combos": 0, "spins": 0, "fields": 0, "buttons": 3},
     "Hooks": {
@@ -199,7 +176,7 @@ class TestTheScreenshotsStillMatchTheDialog:
     def test_the_groups_are_the_ones_the_shots_were_taken_of(self, dialog):
         assert sorted(_groups(dialog)) == sorted(RECORDED), (
             "the Settings dialog gained or lost a group box, so every wiki "
-            "screenshot below it has shifted -- retake all three")
+            "screenshot below it has shifted -- retake the per-tab screenshots")
 
     @pytest.mark.parametrize("title", sorted(RECORDED))
     def test_a_group_holds_what_it_held_when_the_shot_was_taken(

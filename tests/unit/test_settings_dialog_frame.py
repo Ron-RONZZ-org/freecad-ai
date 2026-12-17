@@ -18,6 +18,10 @@ import freecad_ai.config as config_mod  # noqa: E402
 import freecad_ai.ui.settings_dialog as sd  # noqa: E402
 from freecad_ai.ui.settings_pages import (  # noqa: E402
     BehaviorPage, McpPage, ProviderPage, ToolsPage)
+from freecad_ai.ui.settings_pages.profile_page import ProfilePage  # noqa: E402
+from freecad_ai.ui.settings_pages.utility_page import UtilityPage  # noqa: E402
+from freecad_ai.ui.settings_pages.mcp_page import McpConnectionPage  # noqa: E402
+from freecad_ai.ui.settings_pages.connect_page import ConnectPage  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -46,9 +50,10 @@ def dialog(qapp, tmp_config_dir, calls):
     d.deleteLater()
 
 
-def test_it_holds_the_four_pages_in_order(dialog):
+def test_it_holds_the_pages_in_order(dialog):
     assert [type(p) for p in dialog._pages()] == \
-        [ProviderPage, BehaviorPage, ToolsPage, McpPage]
+        [ProfilePage, BehaviorPage, ToolsPage, UtilityPage,
+         McpConnectionPage, ConnectPage]
 
 
 def test_ok_saves_and_notifies_once_then_runs_after_save(dialog, calls):
@@ -132,4 +137,4 @@ def test_close_requested(dialog, monkeypatch):
 def test_the_dialog_module_is_a_frame():
     """No settings logic left behind: the file stays small."""
     with open(sd.__file__, encoding="utf-8") as f:
-        assert sum(1 for _ in f) < 250
+        assert sum(1 for _ in f) < 300

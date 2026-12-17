@@ -118,7 +118,7 @@ def test_a_never_loaded_page_writes_nothing(qapp, cfg, notified):
 def test_a_page_whose_load_raised_writes_nothing(qapp, cfg, notified,
                                                  monkeypatch):
     p = pp.FreeCADAIMcpPrefs()
-    monkeypatch.setattr(p.page, "_show",
+    monkeypatch.setattr(p.page.connection_page, "_show",
                         lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
     p.loadSettings()             # logs, does not raise into FreeCAD
     p.page.mcp_server_port_edit.setText("31000")
@@ -163,8 +163,7 @@ def test_mode_is_never_touched(pages):
 
 def test_apply_stays_on_the_profile_being_edited(pages):
     prov = pages["FreeCADAIProviderPrefs"].page
-    prov.section.profile_combo.setCurrentIndex(
-        prov.section.profile_combo.findData("local"))
+    prov.profile_page.select_profile("local")
     prov.section.model_edit.setText("m-local-2")
     pages["FreeCADAIProviderPrefs"].saveSettings()
     assert prov.section.current_label() == "local"
@@ -274,17 +273,18 @@ def test_importing_the_module_builds_no_qt_widgets():
     """InitGui imports the page class at startup; the Qt-heavy imports
     must wait until FreeCAD instantiates it."""
     code = ("import sys, freecad_ai.ui.prefs_page; "
-            "print('freecad_ai.ui.provider_section' in sys.modules)")
+            "print('freecad_ai.ui.settings_pages.provider_page' in sys.modules)")
     env = dict(os.environ, PYTHONPATH="")
     out = subprocess.run([sys.executable, "-c", code], cwd=PROJECT_ROOT,
                          env=env, capture_output=True, text=True)
     assert out.stdout.strip() == "False", out.stderr
 
 
-def test_preferences_saves_the_fallback_list(pages):
-    section = pages["FreeCADAIProviderPrefs"].page.section
-    section.fallback_picker.setCurrentIndex(
-        section.fallback_picker.findData("local"))
-    section.fallback_add_btn.click()
+def test_preferences_saves_the_profile_order_as_the_fallback_chain(pages):
+    prov = pages["FreeCADAIProviderPrefs"].page
+    prov.profile_page.select_profile("local")
+    prov.profile_page._set_default("local")
     _ok(pages)
-    assert config_mod.load_config().fallback_profiles == ["local"]
+    fresh = config_mod.load_config()
+    assert list(fresh.profiles) == ["local", "cloud"]
+    assert fresh.active_profile == "local"

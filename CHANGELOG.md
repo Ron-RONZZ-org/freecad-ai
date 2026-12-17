@@ -54,6 +54,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Settings dialog split into four tabs.** **Global** holds every setting
+  that is neither a connection nor per-profile (Limits, Behavior, Saved
+  Files, System Prompt, Utility models, tools/skills/hooks/editor);
+  **Profile** is an ordered profile list with the per-profile editor, Model
+  Parameters and Test Connection (right-click Rename / Duplicate / Delete /
+  Set as default, `+ − ↑ ↓` buttons); **Connect** holds the external-agent
+  box; **MCP** holds the MCP servers and the built-in MCP server.
+- **The profile list order is the fallback chain.** The top profile is the
+  default (active) profile and a turn that cannot reach a profile tries the
+  next one down the list; "Set as default" moves a profile to the top.
+  `fallback_profiles` is replaced by the profile ordering and an old
+  `fallback_profiles` list migrates into it on load (active first, then the
+  old fallback entries, then the rest). The old "Fallback when the chat
+  model can't be reached" box is gone.
+
 - **Chat dock buttons use proper icons.** The hand-drawn two-square copy glyph
   in message headers is replaced by a bundled Lucide `copy` SVG (ISC licence,
   files under `resources/icons/lucide/` with the licence text); the Attach

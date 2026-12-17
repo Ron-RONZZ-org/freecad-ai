@@ -1,5 +1,5 @@
-"""Regression tests for a provider switch: ProviderSection._on_provider_changed
-and the dialog's half of it, ProviderPage._on_preset_applied (#99, #101).
+"""Regression tests for a provider switch: ProfileEditor._on_provider_changed
+and the dialog's half of it, ProfilePage._on_preset_applied (#99, #101).
 
 Issue #12 (xtc0r): switching the provider combo to "custom" was wiping the
 user's gateway URL and model, because the "custom" preset ships empty
@@ -33,8 +33,8 @@ from freecad_ai.config import (  # noqa: E402
     ProviderConfig,
 )
 from freecad_ai.llm.providers import get_provider_names  # noqa: E402
-from freecad_ai.ui.provider_section import ProviderSection  # noqa: E402
-from freecad_ai.ui.settings_pages.provider_page import ProviderPage  # noqa: E402
+from freecad_ai.ui.profile_editor import ProfileEditor  # noqa: E402
+from freecad_ai.ui.settings_pages.profile_page import ProfilePage  # noqa: E402
 
 
 class _Sig:
@@ -62,22 +62,22 @@ def _make_fake_section(base_url="http://gateway.example/v1", model="my-model"):
         profileShown=_Sig(),
         aboutToCommit=_Sig(),
         presetApplied=_Sig(),
-        _commit_profile_fields=MagicMock(),
-        _current_profile_label="p",
+        commit=MagicMock(),
+        _current_label="p",
     )
     fake._fill_thinking_combo = lambda api_style: None
-    fake._unknown_item_index = lambda: ProviderSection._unknown_item_index(fake)
-    fake._drop_unknown_item = lambda: ProviderSection._drop_unknown_item(fake)
+    fake._unknown_item_index = lambda: ProfileEditor._unknown_item_index(fake)
+    fake._drop_unknown_item = lambda: ProfileEditor._drop_unknown_item(fake)
     return fake
 
 
 def _make_fake_dialog(model="my-model", profile=None):
-    """Build a fake dialog with just the attributes _on_preset_applied touches."""
-    section = MagicMock()
-    section.model_edit.text.return_value = model
-    section.current_profile.return_value = profile
+    """Build a fake page with just the attributes _on_preset_applied touches."""
+    editor = MagicMock()
+    editor.model_edit.text.return_value = model
+    editor.current_profile.return_value = profile
     return SimpleNamespace(
-        section=section,
+        editor=editor,
         _cfg=AppConfig(),
         _load_model_params_table=MagicMock(),
     )
@@ -90,7 +90,7 @@ def test_switch_to_custom_preserves_fields():
 
     fake = _make_fake_section()
     custom_idx = get_provider_names().index("custom")
-    ProviderSection._on_provider_changed(cast(ProviderSection, fake), custom_idx)
+    ProfileEditor._on_provider_changed(cast(ProfileEditor, fake), custom_idx)
 
     fake.base_url_edit.setText.assert_not_called()
     fake.model_edit.setText.assert_not_called()
@@ -100,8 +100,8 @@ def test_switch_to_custom_preserves_fields():
 def test_preset_applied_reloads_the_table_for_the_field_model():
     """_load_model_params_table is called with whatever's in the field, not ""."""
     fake = _make_fake_dialog(model="my-model")
-    ProviderPage._on_preset_applied(
-        cast(ProviderPage, fake), PROVIDER_PRESETS["custom"])
+    ProfilePage._on_preset_applied(
+        cast(ProfilePage, fake), PROVIDER_PRESETS["custom"])
 
     fake._load_model_params_table.assert_called_once()
     args, _ = fake._load_model_params_table.call_args
@@ -112,7 +112,7 @@ def test_switch_to_real_provider_applies_preset():
     """Anthropic (or any non-custom provider) overwrites fields as before."""
     fake = _make_fake_section()
     anthropic_idx = get_provider_names().index("anthropic")
-    ProviderSection._on_provider_changed(cast(ProviderSection, fake), anthropic_idx)
+    ProfileEditor._on_provider_changed(cast(ProfileEditor, fake), anthropic_idx)
 
     fake.base_url_edit.setText.assert_called_once_with(
         PROVIDER_PRESETS["anthropic"]["base_url"])
@@ -124,12 +124,12 @@ def test_invalid_index_is_noop():
     """Out-of-range index leaves all widgets untouched, and the dialog is
     never told to reload its table."""
     fake = _make_fake_section()
-    ProviderSection._on_provider_changed(cast(ProviderSection, fake), -1)
-    ProviderSection._on_provider_changed(cast(ProviderSection, fake), 9999)
+    ProfileEditor._on_provider_changed(cast(ProfileEditor, fake), -1)
+    ProfileEditor._on_provider_changed(cast(ProfileEditor, fake), 9999)
     fake.base_url_edit.setText.assert_not_called()
     fake.model_edit.setText.assert_not_called()
     assert fake.presetApplied.calls == []
-    fake._commit_profile_fields.assert_not_called()
+    fake.commit.assert_not_called()
 
 
 def test_params_table_reload_gets_the_working_copy_profile():
@@ -140,8 +140,8 @@ def test_params_table_reload_gets_the_working_copy_profile():
     profile = ProviderConfig(name="ollama", model="qwen3:8b",
                              params={"top_k": 40})
     fake = _make_fake_dialog(profile=profile)
-    ProviderPage._on_preset_applied(
-        cast(ProviderPage, fake), PROVIDER_PRESETS["anthropic"])
+    ProfilePage._on_preset_applied(
+        cast(ProfilePage, fake), PROVIDER_PRESETS["anthropic"])
 
     args, kwargs = fake._load_model_params_table.call_args
     assert args[1] is fake._cfg

@@ -36,7 +36,7 @@ except ImportError:
 
 from freecad_ai.config import AppConfig, ProviderConfig  # noqa: E402
 from freecad_ai.ui.settings_dialog import SettingsDialog  # noqa: E402
-from freecad_ai.ui.settings_pages.provider_page import ProviderPage  # noqa: E402
+from freecad_ai.ui.settings_pages.profile_page import ProfilePage  # noqa: E402
 
 
 def _cfg():
@@ -52,10 +52,10 @@ def _cfg():
 def _fake(cfg):
     fake = MagicMock()
     fake._cfg = cfg
-    # The section's own copy of the shown profile, not cfg's: committing
+    # The page's own copy of the shown profile, not cfg's: committing
     # into it is the only write Test Connection may make (#76, #99).
-    fake.section.current_label.return_value = "cloud"
-    fake.section.current_profile.return_value = ProviderConfig(
+    fake._current_profile_label = "cloud"
+    fake.editor.current_profile.return_value = ProviderConfig(
         name="anthropic", base_url="https://api.anthropic.com",
         api_key="typed-key", model="claude-sonnet-4-6")
     return fake
@@ -71,15 +71,12 @@ def _run(monkeypatch, cfg, fake=None):
         return MagicMock()
 
     monkeypatch.setattr(
-        "freecad_ai.ui.settings_pages.provider_page._TestConnectionThread",
+        "freecad_ai.ui.settings_pages.profile_page._TestConnectionThread",
         fake_thread)
-    # get_config() is what _test_connection reads for max_tokens/thinking/
-    # temperature/provider_keys since #101 — point it at the same object so
-    # a leak is visible on cfg either way.
     monkeypatch.setattr(
-        "freecad_ai.ui.settings_pages.provider_page.get_config", lambda: cfg)
+        "freecad_ai.ui.settings_pages.profile_page.get_config", lambda: cfg)
 
-    ProviderPage._test_connection(fake or _fake(cfg))
+    ProfilePage._test_connection(fake or _fake(cfg))
     return captured
 
 
@@ -159,18 +156,18 @@ class TestTheProbeCommitsTheSectionFirst:
         cfg = _cfg()
         fake = _fake(cfg)
         order = []
-        prof = fake.section.current_profile.return_value
-        fake.section.commit.side_effect = (
+        prof = fake.editor.current_profile.return_value
+        fake._commit_current.side_effect = (
             lambda: order.append("commit"))
-        fake.section.current_profile.side_effect = (
+        fake.editor.current_profile.side_effect = (
             lambda: order.append("read") or prof)
         monkeypatch.setattr(
-            "freecad_ai.ui.settings_pages.provider_page._TestConnectionThread",
+            "freecad_ai.ui.settings_pages.profile_page._TestConnectionThread",
             lambda *a, **k: MagicMock())
         monkeypatch.setattr(
-            "freecad_ai.ui.settings_pages.provider_page.get_config",
+            "freecad_ai.ui.settings_pages.profile_page.get_config",
             lambda: cfg)
-        ProviderPage._test_connection(fake)
+        ProfilePage._test_connection(fake)
         assert order[:2] == ["commit", "read"]
 
 
@@ -189,5 +186,5 @@ class TestTheProbeSendsTheProfilesThinking:
         cfg = _cfg()
         cfg.thinking = "extended"
         fake = _fake(cfg)
-        fake.section.current_profile.return_value.thinking = "xhigh"
+        fake.editor.current_profile.return_value.thinking = "xhigh"
         assert _run(monkeypatch, cfg, fake)["thinking"] == "xhigh"

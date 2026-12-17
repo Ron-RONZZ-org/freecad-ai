@@ -2,16 +2,12 @@
 
 import logging
 import secrets
-from datetime import datetime
 
-from ..compat import QtWidgets, QtGui
-from ...agent_recipes import (
-    dialable_url, generic_snippets, render_command, reset_recipes,
-    valid_recipes)
+from ..compat import QtWidgets, QtGui, QtCore
 from ...i18n import translate
-from ...utils.secret_source import (
-    SecretSourceError, resolve_secret, secret_source_kind)
+from ...utils.secret_source import secret_source_kind
 from .base import SettingsPage
+from .connect_page import ConnectPage
 
 logger = logging.getLogger(__name__)
 
@@ -42,8 +38,10 @@ def _config_dir():
     return config.CONFIG_DIR
 
 
-class McpPage(SettingsPage):
+class McpConnectionPage(SettingsPage):
     """MCP servers the workbench connects to, and the built-in MCP server."""
+
+    serverFieldsChanged = QtCore.Signal(str, str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -173,187 +171,15 @@ class McpPage(SettingsPage):
         server_group.setLayout(server_group_layout)
         layout.addWidget(server_group)
 
-        layout.addWidget(self._build_agent_group())
-
         for edit in (self.mcp_server_host_edit, self.mcp_server_port_edit,
                      self.mcp_server_auth_token_edit):
-            edit.textChanged.connect(lambda _=None: self._refresh_agent_box())
+            edit.textChanged.connect(lambda _=None: self._emit_server_fields())
 
-    def _copy_row(self, widget, key):
-        """``widget`` with a Copy button that copies agent text ``key``."""
-        row = QWidget()
-        row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(0, 0, 0, 0)
-        row_layout.addWidget(widget)
-        btn = QPushButton(translate("SettingsDialog", "Copy"))
-        btn.clicked.connect(lambda: self._copy_agent_text(key))
-        row_layout.addWidget(btn)
-        return row
-
-    def _build_agent_group(self):
-        """Commands for connecting an outside agent to this server (#139)."""
-        group = QGroupBox(translate("SettingsDialog", "Connect an external agent"))
-        form = QFormLayout()
-
-        self.agent_url_edit = QLineEdit()
-        self.agent_url_edit.setReadOnly(True)
-        form.addRow(translate("SettingsDialog", "URL:"), self._copy_row(
-            self.agent_url_edit, "url"))
-
-        self.agent_header_edit = QLineEdit()
-        self.agent_header_edit.setReadOnly(True)
-        self.agent_header_edit.setPlaceholderText(
-            translate("SettingsDialog", "none — no bearer token set"))
-        form.addRow(translate("SettingsDialog", "Header:"), self._copy_row(
-            self.agent_header_edit, "header"))
-
-        self.agent_json_edit = QPlainTextEdit()
-        self.agent_json_edit.setReadOnly(True)
-        self.agent_json_edit.setMaximumHeight(110)
-        form.addRow(translate("SettingsDialog", "JSON config:"), self._copy_row(
-            self.agent_json_edit, "json"))
-
-        combo_row = QWidget()
-        combo_layout = QHBoxLayout(combo_row)
-        combo_layout.setContentsMargins(0, 0, 0, 0)
-        self.agent_combo = QComboBox()
-        self.agent_combo.currentIndexChanged.connect(
-            lambda _=0: self._refresh_agent_box())
-        combo_layout.addWidget(self.agent_combo, 1)
-        reset_btn = QPushButton(translate("SettingsDialog", "Reset to defaults"))
-        reset_btn.clicked.connect(self._reset_agent_recipes)
-        combo_layout.addWidget(reset_btn)
-        form.addRow(translate("SettingsDialog", "Agent:"), combo_row)
-
-        self.agent_command_edit = QLineEdit()
-        self.agent_command_edit.setReadOnly(True)
-        form.addRow(translate("SettingsDialog", "Command:"), self._copy_row(
-            self.agent_command_edit, "command"))
-
-        self.agent_note_label = QLabel()
-        self.agent_note_label.setWordWrap(True)
-        self.agent_note_label.setOpenExternalLinks(True)
-        form.addRow("", self.agent_note_label)
-
-        hint = QLabel(translate(
-            "SettingsDialog",
-            "Values follow the fields above and take effect the next time "
-            "the MCP server starts. Edit the command list in config.json "
-            "(mcp_agent_recipes) while FreeCAD is closed: FreeCAD writes "
-            "its own copy back on the next save."))
-        hint.setWordWrap(True)
-        form.addRow("", hint)
-
-        group.setLayout(form)
-        return group
-
-    def _set_agent_recipes(self, recipes):
-        """Keep the raw list; show only the usable entries."""
-        self._agent_recipes = recipes
-        # None = key not seeded (config failed to load): nothing to warn about.
-        self._agent_valid, warnings = valid_recipes(
-            [] if recipes is None else recipes)
-        for w in warnings:
-            logger.warning("FreeCAD AI: %s", w)
-        current = self.agent_combo.currentText()
-        self.agent_combo.blockSignals(True)
-        self.agent_combo.clear()
-        for r in self._agent_valid:
-            self.agent_combo.addItem(r["name"])
-        idx = self.agent_combo.findText(current)
-        self.agent_combo.setCurrentIndex(max(idx, 0) if self._agent_valid else -1)
-        self.agent_combo.blockSignals(False)
-        self._refresh_agent_box()
-
-    def _token_shown(self):
-        """The token as the box displays it.
-
-        A file:/cmd: source becomes a placeholder: typing must never run a
-        command (a keyring prompt per keystroke), and the box must never
-        show the secret the source exists to hide (#141).
-        """
-        field = self.mcp_server_auth_token_edit.text().strip()
-        kind = secret_source_kind(field)
-        return f"<token from {kind}:>" if kind else (field or None)
-
-    def _agent_texts(self, token):
-        """url/header/json/command for ``token``; command "" without a recipe."""
-        host, port = self._parse_server_address(
-            self.mcp_server_host_edit.text(), self.mcp_server_port_edit.text())
-        texts = dict(generic_snippets(dialable_url(host, port), token))
-        i = self.agent_combo.currentIndex()
-        texts["command"] = (
-            render_command(self._agent_valid[i], texts["url"], token)
-            if 0 <= i < len(self._agent_valid) else "")
-        return texts
-
-    def _copy_agent_text(self, key):
-        """Copy one agent text, reading a file:/cmd: token only if it shows."""
-        shown = self._token_shown()
-        text = self._agent_texts(shown)[key]
-        if secret_source_kind(self.mcp_server_auth_token_edit.text()) \
-                and shown in text:
-            try:
-                token = resolve_secret(self.mcp_server_auth_token_edit.text())
-            except SecretSourceError as e:
-                QMessageBox.warning(
-                    self, translate("SettingsDialog", "Token not copied"),
-                    str(e))
-                return
-            text = self._agent_texts(token)[key]
-        QtWidgets.QApplication.clipboard().setText(text)
-
-    def _refresh_agent_box(self):
-        texts = self._agent_texts(self._token_shown())
-        self.agent_url_edit.setText(texts["url"])
-        self.agent_header_edit.setText(texts["header"])
-        self.agent_json_edit.setPlainText(texts["json"])
-        i = self.agent_combo.currentIndex()
-        if not 0 <= i < len(self._agent_valid):
-            self.agent_command_edit.setText("")
-            self.agent_note_label.setText("")
-            return
-        recipe = self._agent_valid[i]
-        self.agent_command_edit.setText(texts["command"])
-        self.agent_command_edit.setCursorPosition(0)    # show the agent's name
-        docs = recipe["docs_url"]
-        link = f'<a href="{docs}">{docs}</a>'
-        if recipe["tested"]:
-            self.agent_note_label.setText(link)
-        else:
-            self.agent_note_label.setText(translate(
-                "SettingsDialog",
-                "From that tool's docs, not tested by the maintainer.")
-                + " " + link)
-
-    def _reset_agent_recipes(self):
-        answer = QMessageBox.question(
-            self, translate("SettingsDialog", "Reset agent commands"),
-            translate(
-                "SettingsDialog",
-                "Replace the agent command list with the defaults?\n\n"
-                "The current list is first saved to a backup file in the "
-                "config directory. The change is saved when you press OK "
-                "in this dialog."))
-        if answer != QMessageBox.Yes:
-            return
-        try:
-            defaults, backup = reset_recipes(
-                self._agent_recipes, _config_dir(), datetime.now())
-        except OSError as e:
-            QMessageBox.warning(
-                self, translate("SettingsDialog", "Reset agent commands"),
-                translate("SettingsDialog",
-                          "Could not write the backup, nothing was changed:")
-                + f"\n{e}")
-            return
-        self._set_agent_recipes(defaults)
-        if backup:
-            logger.info("FreeCAD AI: previous agent commands saved to %s", backup)
-            QMessageBox.information(
-                self, translate("SettingsDialog", "Reset agent commands"),
-                translate("SettingsDialog", "Previous list saved to:")
-                + f"\n{backup}")
+    def _emit_server_fields(self):
+        self.serverFieldsChanged.emit(
+            self.mcp_server_host_edit.text(),
+            self.mcp_server_port_edit.text(),
+            self.mcp_server_auth_token_edit.text())
 
     def _show(self, cfg, label):
         self.mcp_list.clear()
@@ -366,7 +192,6 @@ class McpPage(SettingsPage):
             ", ".join(cfg.mcp_server_allowed_hosts or []))
         self.mcp_server_auth_token_edit.setText(cfg.mcp_server_auth_token or "")
         self.mcp_server_autostart_check.setChecked(bool(cfg.mcp_server_autostart))
-        self._set_agent_recipes(cfg.mcp_agent_recipes)
 
     def _values(self):
         # Parsed, so re-typing the same host is not a change.
@@ -381,7 +206,6 @@ class McpPage(SettingsPage):
             "mcp_server_auth_token":
                 self.mcp_server_auth_token_edit.text().strip(),
             "mcp_server_autostart": self.mcp_server_autostart_check.isChecked(),
-            "mcp_agent_recipes": self._agent_recipes,
         }
 
     @staticmethod
@@ -487,6 +311,62 @@ class McpPage(SettingsPage):
             self.mcp_list.takeItem(row)
             if row < len(self._mcp_configs):
                 self._mcp_configs.pop(row)
+
+
+class McpPage(SettingsPage):
+    """Preferences page: MCP connection settings plus the Connect box."""
+
+    _parse_server_address = staticmethod(
+        McpConnectionPage._parse_server_address)
+    _parse_allowed_hosts = staticmethod(
+        McpConnectionPage._parse_allowed_hosts)
+    _mcp_list_label = staticmethod(McpConnectionPage._mcp_list_label)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._baseline = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.connection_page = McpConnectionPage()
+        self.connect_page = ConnectPage()
+        self.connection_page.serverFieldsChanged.connect(
+            self.connect_page.set_server_fields)
+        layout.addWidget(self.connection_page)
+        layout.addWidget(self.connect_page)
+        layout.addStretch()
+
+    def __getattr__(self, name):
+        for attr in ("connection_page", "connect_page"):
+            child = self.__dict__.get(attr)
+            if child is not None and hasattr(child, name):
+                return getattr(child, name)
+        raise AttributeError(name)
+
+    def load(self, cfg, label=None):
+        self._baseline = None
+        self.connection_page.load(cfg)
+        self.connect_page.load(cfg)
+        self.connect_page.set_server_fields(
+            cfg.mcp_server_host, str(cfg.mcp_server_port),
+            cfg.mcp_server_auth_token or "")
+        self._baseline = True
+
+    def is_dirty(self):
+        return (self._baseline is not None
+                and (self.connection_page.is_dirty()
+                     or self.connect_page.is_dirty()))
+
+    def apply_to(self, cfg):
+        if not self.is_dirty():
+            return
+        self.connection_page.apply_to(cfg)
+        self.connect_page.apply_to(cfg)
+
+    def _values(self):
+        values = dict(self.connection_page._values())
+        values.update(self.connect_page._values())
+        return values
+
 
 
 class _AddMCPServerDialog(QDialog):

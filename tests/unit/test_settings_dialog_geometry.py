@@ -48,10 +48,11 @@ def _right_edge_in(widget, container):
 
 
 @pytest.mark.parametrize(
-    "button", ["profile_add_btn", "profile_rename_btn", "profile_delete_btn"])
+    "button", ["profile_add_btn", "profile_delete_btn",
+               "profile_up_btn", "profile_down_btn"])
 def test_every_profile_button_is_visible_at_the_default_size(dialog, button):
-    # Delete is the rightmost and so the first to be clipped, but the row is
-    # translated: in another locale a different one runs off the edge first.
+    dialog.tabs.setCurrentIndex(1)   # Profile tab
+    dialog._pages()[0]._refresh_profile_list()
     btn = getattr(dialog.provider_section, button)
     assert _right_edge_in(btn, dialog) <= dialog.width(), (
         "%s extends past the dialog's right edge" % button)
@@ -64,11 +65,16 @@ def test_the_default_size_is_at_least_what_the_layout_asks_for(dialog):
     assert dialog.width() >= dialog.sizeHint().width()
 
 
-def test_the_content_fits_without_a_horizontal_scrollbar(dialog):
+def test_the_content_fits_without_a_horizontal_scrollbar(dialog, qapp):
     areas = dialog.findChildren(QtWidgets.QScrollArea)
     assert areas, "expected the settings body to be scrollable"
-    for area in areas:
+    for index in range(dialog.tabs.count()):
+        dialog.tabs.setCurrentIndex(index)
+        qapp.processEvents()
+        area = dialog.tabs.widget(index)
+        if not isinstance(area, QtWidgets.QScrollArea):
+            continue
         assert (area.horizontalScrollBar().isVisible() is False
                 or area.widget().sizeHint().width()
                 <= area.viewport().width()), (
-            "settings content is wider than its viewport")
+            "settings tab %d content is wider than its viewport" % index)

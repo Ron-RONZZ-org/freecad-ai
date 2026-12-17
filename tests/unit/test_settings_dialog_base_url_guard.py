@@ -24,7 +24,7 @@ except ImportError:
         pytest.skip("PySide6/PySide2 not available", allow_module_level=True)
 
 from freecad_ai.config import AppConfig, ProviderConfig  # noqa: E402
-from freecad_ai.ui.provider_section import ProviderSection  # noqa: E402
+from freecad_ai.ui.profile_editor import ProfileEditor  # noqa: E402
 from freecad_ai.ui.settings_dialog import SettingsDialog  # noqa: E402
 
 
@@ -108,10 +108,12 @@ class TestSaveIsWiredToTheGuard:
             # / provider_page.apply_to (#101); the other three pages are here
             # so a broken guard (allowed=True) reaches them without an
             # unrelated AttributeError masking the real failure.
-            provider_page=MagicMock(),
+            profile_page=MagicMock(),
             behavior_page=MagicMock(),
             mcp_page=MagicMock(),
             tools_page=MagicMock(),
+            utility_page=MagicMock(),
+            connect_page=MagicMock(),
             _confirm_incomplete_profiles=MagicMock(return_value=allowed),
             accept=MagicMock())
 
@@ -125,7 +127,7 @@ class TestSaveIsWiredToTheGuard:
                         return_value=cfg):
             SettingsDialog._save(fake)
         assert cfg.profiles == before
-        fake.provider_page.apply_to.assert_not_called()
+        fake.profile_page.apply_to.assert_not_called()
         fake.accept.assert_not_called()
 
     def test_the_visible_edits_are_committed_before_the_guard_runs(self):
@@ -137,7 +139,7 @@ class TestSaveIsWiredToTheGuard:
         with mock.patch("freecad_ai.ui.settings_dialog.get_config",
                         return_value=cfg):
             SettingsDialog._save(fake)
-        fake.provider_page.section.commit.assert_called_once()
+        fake.profile_page._commit_current.assert_called_once()
 
 
 class TestFindsPlaceholderBaseUrls:
@@ -150,24 +152,24 @@ class TestFindsPlaceholderBaseUrls:
     """
 
     def test_unsubstituted_placeholder_is_reported_by_label(self):
-        found = ProviderSection._profiles_with_url_placeholder(_profiles(
+        found = ProfileEditor._profiles_with_url_placeholder(_profiles(
             Work="https://api.openai.com/v1",
             CF="https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1"))
         assert found == ["CF"]
 
     def test_a_substituted_url_reports_nothing(self):
-        found = ProviderSection._profiles_with_url_placeholder(_profiles(
+        found = ProfileEditor._profiles_with_url_placeholder(_profiles(
             CF="https://api.cloudflare.com/client/v4/accounts/abc123/ai/v1"))
         assert found == []
 
     def test_blank_url_is_not_a_placeholder(self):
         # That case belongs to the other detector; reporting it twice would
         # name the same profile in two warnings.
-        assert ProviderSection._profiles_with_url_placeholder(
+        assert ProfileEditor._profiles_with_url_placeholder(
             _profiles(Scratch="")) == []
 
     def test_several_placeholder_profiles_are_all_named(self):
-        found = ProviderSection._profiles_with_url_placeholder(
+        found = ProfileEditor._profiles_with_url_placeholder(
             _profiles(Zeta="https://h/{ID}/v1", Alpha="https://h/{ID}/v1"))
         assert found == ["Alpha", "Zeta"]
 
@@ -176,7 +178,7 @@ class TestFindsPlaceholderBaseUrls:
         # URL, or the marker is renamed, this is where it surfaces.
         from freecad_ai.llm.providers import PROVIDERS
         preset = PROVIDERS["cloudflare-workers-ai"]["base_url"]
-        assert ProviderSection._profiles_with_url_placeholder(
+        assert ProfileEditor._profiles_with_url_placeholder(
             _profiles(CF=preset)) == ["CF"]
 
 

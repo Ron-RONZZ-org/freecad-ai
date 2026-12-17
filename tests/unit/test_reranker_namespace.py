@@ -34,7 +34,7 @@ except ImportError:
 from freecad_ai.config import AppConfig, ProviderConfig  # noqa: E402
 from freecad_ai.llm.client import create_client  # noqa: E402
 from freecad_ai.ui.chat_widget import _run_reranker  # noqa: E402
-from freecad_ai.ui.settings_pages.provider_page import ProviderPage  # noqa: E402
+from freecad_ai.ui.settings_pages.utility_page import UtilityPage  # noqa: E402
 
 
 def _cfg_with_params():
@@ -154,20 +154,20 @@ class TestTestRerankerProbeMatchesCreateClient:
                 pass
 
         monkeypatch.setattr(
-            "freecad_ai.ui.settings_pages.provider_page._TestRerankerThread",
+            "freecad_ai.ui.settings_pages.utility_page._TestRerankerThread",
             _CapturingThread)
         monkeypatch.setattr(
-            "freecad_ai.ui.settings_pages.provider_page.get_config",
+            "freecad_ai.ui.settings_pages.utility_page.get_config",
             lambda: cfg)
 
         fake = mock.MagicMock()
         fake._cfg = cfg
-        fake.section.profiles.return_value = cfg.profiles
-        fake.section.active_label.return_value = cfg.active_profile
-        fake.section.utility_selection.return_value = \
-            rerank_selection
+        fake._profile_source = None
+        fake.utility_selection.return_value = rerank_selection
+        fake._resolve_profile_for_rerank = (
+            lambda: UtilityPage._resolve_profile_for_rerank(fake))
 
-        ProviderPage._test_reranker(fake)
+        UtilityPage._test_reranker(fake)
         return captured
 
     def test_override_matches_resolve_profile_and_resolve_params(

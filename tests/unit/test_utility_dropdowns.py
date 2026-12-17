@@ -16,16 +16,16 @@ except ImportError:
     except ImportError:
         pytest.skip("PySide6/PySide2 not available", allow_module_level=True)
 
-from freecad_ai.ui.provider_section import ProviderSection  # noqa: E402
+from freecad_ai.ui.settings_pages.utility_page import UtilityPage  # noqa: E402
 
 
 class TestUtilityIdentifiers:
     def test_all_four_are_offered(self):
-        assert {u for u, _ in ProviderSection.UTILITIES} == {
+        assert {u for u, _ in UtilityPage.UTILITIES} == {
             "compaction", "skill_eval", "tool_optimize", "rerank"}
 
     def test_each_has_a_label(self):
-        assert all(label for _, label in ProviderSection.UTILITIES)
+        assert all(label for _, label in UtilityPage.UTILITIES)
 
     def test_each_label_is_extractable_for_translation(self):
         """translations/update_translations.sh runs pylupdate5, which
@@ -35,10 +35,10 @@ class TestUtilityIdentifiers:
         be translated, however correct the runtime translate() call looks.
         """
         import inspect
-        from freecad_ai.ui import provider_section
+        from freecad_ai.ui.settings_pages import utility_page
 
-        source = inspect.getsource(provider_section)
-        for _utility, label in ProviderSection.UTILITIES:
+        source = inspect.getsource(utility_page)
+        for _utility, label in UtilityPage.UTILITIES:
             assert f'QT_TRANSLATE_NOOP("SettingsDialog", "{label}")' in source
 
     def test_the_noop_leaves_the_label_untouched_at_runtime(self):
@@ -51,17 +51,17 @@ class TestCollect:
     def test_inherit_is_stored_as_absent(self):
         """An empty selection means inherit; storing it as a key with an
         empty value would work but leaves noise in config.json."""
-        assert ProviderSection._collect_utility_profiles(
+        assert UtilityPage._collect_utility_profiles(
             {"compaction": "", "rerank": ""}) == {}
 
     def test_explicit_choices_are_kept(self):
-        assert ProviderSection._collect_utility_profiles(
+        assert UtilityPage._collect_utility_profiles(
             {"compaction": "cheap", "rerank": ""}) == {
                 "compaction": "cheap"}
 
     def test_unknown_utilities_are_dropped(self):
         """Defends the config against a stale key from a future version
         being written back by an older one."""
-        assert ProviderSection._collect_utility_profiles(
+        assert UtilityPage._collect_utility_profiles(
             {"compaction": "cheap", "not_a_utility": "x"}) == {
                 "compaction": "cheap"}

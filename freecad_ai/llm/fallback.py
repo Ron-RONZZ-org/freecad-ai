@@ -1,9 +1,9 @@
 """Fallback profiles: try the next profile when one can't answer (#104).
 
-One pass per turn over [active profile] + cfg.fallback_profiles, with a
-forward-only cursor: each request starts at the profile that answered
-last, a profile that failed is not tried again this turn, and the next
-turn starts over at the chat profile.
+One pass per turn over the profile list in order (top = active/default
+profile), with a forward-only cursor: each request starts at the profile
+that answered last, a profile that failed is not tried again this turn,
+and the next turn starts over at the chat profile.
 
 A request has succeeded once its first stream event has arrived. The
 client's generators are lazy -- the connection is only made at the first
@@ -23,11 +23,15 @@ logger = logging.getLogger(__name__)
 
 
 def fallback_chain(cfg) -> list:
-    """The labels a turn may try, in order: the chat profile first."""
+    """The labels a turn may try, in order: profiles top to bottom.
+
+    The profile list order is the fallback order; the first entry is the
+    active/default profile and therefore comes first.
+    """
     cfg.provider  # ensures active_profile names a real profile
     chain = [cfg.active_profile]
-    for label in cfg.fallback_profiles:
-        if label in cfg.profiles and label not in chain:
+    for label in cfg.profiles:
+        if label not in chain:
             chain.append(label)
     return chain
 

@@ -12,7 +12,7 @@ from freecad_ai.llm.fallback import FallbackWalker, fallback_chain, short_reason
 
 def _cfg(fallback=(), **caps):
     c = AppConfig()
-    c.profiles = {
+    all_profiles = {
         "chat": ProviderConfig(name="ollama", tools_detected=True,
                                vision_override=True),
         "b": ProviderConfig(name="ollama", tools_detected=True,
@@ -21,10 +21,14 @@ def _cfg(fallback=(), **caps):
                             vision_override=True),
     }
     for label, (tools, vision) in caps.items():
-        c.profiles[label].tools_detected = tools
-        c.profiles[label].vision_override = vision
+        all_profiles[label].tools_detected = tools
+        all_profiles[label].vision_override = vision
+    c.profiles = {
+        label: all_profiles[label]
+        for label in ["chat", *fallback]
+        if label in all_profiles
+    }
     c.active_profile = "chat"
-    c.fallback_profiles = list(fallback)
     return c
 
 
@@ -65,14 +69,11 @@ REFUSED = LLMError("Connection error: [Errno 111] Connection refused",
 
 
 class TestChain:
-    def test_active_first_then_the_list_in_order(self):
+    def test_active_first_then_the_profile_list_in_order(self):
         assert fallback_chain(_cfg(["c", "b"])) == ["chat", "c", "b"]
 
     def test_the_active_profile_is_not_repeated(self):
         assert fallback_chain(_cfg(["chat", "b"])) == ["chat", "b"]
-
-    def test_unknown_labels_are_skipped(self):
-        assert fallback_chain(_cfg(["gone", "b"])) == ["chat", "b"]
 
     def test_empty_list_is_the_chat_profile_alone(self):
         assert fallback_chain(_cfg()) == ["chat"]

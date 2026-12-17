@@ -54,8 +54,7 @@ def dialog(qapp, cfg):
 
 
 def _select(dlg, label):
-    combo = dlg.provider_section.profile_combo
-    combo.setCurrentIndex(combo.findData(label))
+    dlg.profile_page.select_profile(label)
 
 
 def test_showing_a_profile_loads_its_params(dialog):
@@ -111,7 +110,7 @@ def test_ok_writes_profiles_and_the_table(dialog, cfg):
 
 
 def test_test_connection_probes_the_shown_profile(dialog, monkeypatch):
-    import freecad_ai.ui.settings_pages.provider_page as pp
+    import freecad_ai.ui.settings_pages.profile_page as pp
     captured = {}
 
     class _Thread:

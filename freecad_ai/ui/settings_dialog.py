@@ -1,56 +1,63 @@
 """The workbench's Settings dialog (gear button, FreeCADAI_OpenSettings).
 
-A frame around the four settings pages that Edit → Preferences → FreeCAD
-AI also shows (#101): it stacks them in one scroll area and adds OK/Cancel
-plus the one thing only a dialog can do, vetoing OK on a profile that
-cannot work. The pages own every field; OK writes only what changed.
+A frame around the shared settings pages that Edit → Preferences → FreeCAD
+AI also shows (#101): four tabs (Global, Profile, Connect, MCP), one save,
+one notify, and the one thing only a dialog can do — vetoing OK on a
+profile that cannot work. The pages own every field; OK writes only what
+changed.
 """
 
 from .compat import QtWidgets
 from ..i18n import translate
+from ..config import get_config, notify_config_changed, save_current_config
+from .profile_editor import ProfileEditor
+from .settings_pages import BehaviorPage, ToolsPage
+from .settings_pages.profile_page import ProfilePage
+from .settings_pages.utility_page import UtilityPage
+from .settings_pages.mcp_page import McpConnectionPage
+from .settings_pages.connect_page import ConnectPage
 
 QDialog = QtWidgets.QDialog
 QVBoxLayout = QtWidgets.QVBoxLayout
 QHBoxLayout = QtWidgets.QHBoxLayout
 QPushButton = QtWidgets.QPushButton
-
+QScrollArea = QtWidgets.QScrollArea
+QTabWidget = QtWidgets.QTabWidget
+QFrame = QtWidgets.QFrame
 QMessageBox = QtWidgets.QMessageBox
 
-from ..config import get_config, notify_config_changed, save_current_config
-from .provider_section import ProviderSection
-from .settings_pages import BehaviorPage, McpPage, ProviderPage, ToolsPage
+
+def _scroll(widget):
+    """Put ``widget`` in a frameless vertical scroll area."""
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.NoFrame)
+    area.setWidget(widget)
+    return area
 
 
 class SettingsDialog(QDialog):
-    """Configuration dialog for FreeCAD AI."""
+    """Tabbed configuration dialog for FreeCAD AI."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(translate("SettingsDialog", "FreeCAD AI Settings"))
         self.setMinimumHeight(400)
         self._build_ui()
-        # Width comes from the built layout, never a constant. The profile
-        # row (combo + New/Rename/Delete) is the widest thing on the form
-        # and its buttons are translated, so a hardcoded width clips the
-        # rightmost one in some locale — which is how a 540 predating that
-        # row came to hide Delete behind a horizontal scrollbar. Must run
-        # after _build_ui(): sizeHint() before it describes an empty dialog.
-        # Height stays fixed; the content is taller than most screens and
-        # is meant to scroll — which is also why the vertical scrollbar is
-        # always there, and why its width has to be added on: sizeHint()
-        # does not reserve room for it, leaving the form overflowing by
-        # exactly one scrollbar and growing a horizontal one to say so.
-        width = self.sizeHint().width() + self.style().pixelMetric(
+        scroll_extent = self.style().pixelMetric(
             QtWidgets.QStyle.PM_ScrollBarExtent)
+        # QTabWidget's sizeHint is the max of the scroll areas' own hints,
+        # which ignore their content; size the dialog from the widest tab
+        # body instead so no tab needs a horizontal scrollbar.
+        width = max(
+            self.sizeHint().width(),
+            self._widest_tab_body() + scroll_extent + 28,
+        ) + scroll_extent
         self.setMinimumWidth(width)
         w, h = self._saved_size() or (width, 700)
         avail = self.screen().availableGeometry()
-        # Never below the layout's width (#78), never beyond the screen
-        # (saved on a big monitor, reopened on a laptop).
         self.resize(max(width, min(w, avail.width())),
                     max(self.minimumHeight(), min(h, avail.height())))
-        # Only a size the user changed is written back: an untouched
-        # dialog changes no config field, size included.
         self._opened_size = (self.width(), self.height())
         self._load_from_config()
 
@@ -74,11 +81,7 @@ class SettingsDialog(QDialog):
         return True
 
     def done(self, result):
-        """Remember the size on every close: OK, Cancel, Esc or the X.
-
-        OK has already folded it into its own save, so this writes only
-        when nothing else did.
-        """
+        """Remember the size on every close: OK, Cancel, Esc or the X."""
         if self._remember_size():
             save_current_config()
         super().done(result)
@@ -86,39 +89,56 @@ class SettingsDialog(QDialog):
     def _build_ui(self):
         outer_layout = QVBoxLayout(self)
 
-        # Scrollable content area
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
-        scroll_widget = QtWidgets.QWidget()
-        layout = QVBoxLayout(scroll_widget)
-        layout.setContentsMargins(0, 0, 0, 0)
-        scroll.setWidget(scroll_widget)
-        outer_layout.addWidget(scroll, 1)  # stretch factor 1 — takes available space
+        self.tabs = QTabWidget()
 
-        # LLM Provider + Utility models, Model Parameters table, and the
-        # two connection probes: shared with Edit → Preferences (#99, #101).
-        self.provider_page = ProviderPage()
-        # Kept as a name: tests and the #78 geometry check reach the
-        # profile row through it.
-        self.provider_section = self.provider_page.section
-        self.provider_page.busyChanged.connect(
-            lambda busy: (self.save_btn.setEnabled(not busy),
-                          self.cancel_btn.setEnabled(not busy)))
-        layout.addWidget(self.provider_page)
-
+        # ── Global: everything that is neither profile-by-profile nor a
+        # connection ─────────────────────────────────────────────────
         self.behavior_page = BehaviorPage()
-        layout.addWidget(self.behavior_page)
-
+        self.utility_page = UtilityPage()
         self.tools_page = ToolsPage()
-        layout.addWidget(self.tools_page)
         self.tools_page.closeHostRequested.connect(
             lambda save: self._on_close_requested(save))
+        global_body = QtWidgets.QWidget()
+        global_layout = QVBoxLayout(global_body)
+        global_layout.setContentsMargins(0, 0, 0, 0)
+        global_layout.addWidget(self.behavior_page)
+        global_layout.addWidget(self.utility_page)
+        global_layout.addWidget(self.tools_page)
+        self.tabs.addTab(_scroll(global_body), translate("SettingsDialog", "Global"))
 
-        self.mcp_page = McpPage()
-        layout.addWidget(self.mcp_page)
+        # ── Profile: the ordered profile list (also the fallback order)
+        # and the per-profile editor ─────────────────────────────────
+        self.profile_page = ProfilePage()
+        self.profile_page.busyChanged.connect(
+            lambda busy: (self.save_btn.setEnabled(not busy),
+                          self.cancel_btn.setEnabled(not busy)))
+        self.tabs.addTab(
+            _scroll(self.profile_page), translate("SettingsDialog", "Profile"))
 
-        # Dialog buttons (outside scroll area)
+        # ── Connect: external agent bridge ──────────────────────────
+        self.connect_page = ConnectPage()
+        self.tabs.addTab(
+            _scroll(self.connect_page), translate("SettingsDialog", "Connect"))
+
+        # ── MCP: MCP servers and the built-in MCP server ─────────────
+        self.mcp_page = McpConnectionPage()
+        self.mcp_page.serverFieldsChanged.connect(
+            self.connect_page.set_server_fields)
+        self.tabs.addTab(
+            _scroll(self.mcp_page), translate("SettingsDialog", "MCP"))
+
+        outer_layout.addWidget(self.tabs, 1)
+
+        # Cross-page profile label wiring: utilities follow renames/deletes.
+        self.utility_page.set_profile_source(self.profile_page)
+        self.profile_page.profileRenamed.connect(
+            self.utility_page.on_profile_renamed)
+        self.profile_page.profileDeleted.connect(
+            self.utility_page.on_profile_deleted)
+        self.profile_page.profileLabelsChanged.connect(
+            self.utility_page.set_profile_labels)
+
+        # Dialog buttons (outside the tabs)
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
 
@@ -135,17 +155,27 @@ class SettingsDialog(QDialog):
 
         outer_layout.addLayout(btn_layout)
 
+        # Aliases kept for tests and callers that reached the old frame.
+        self.provider_page = self.profile_page
+        self.provider_section = self.profile_page
+
+    def _widest_tab_body(self) -> int:
+        """The sizeHint width of the widest scroll area's content widget."""
+        widths = []
+        for i in range(self.tabs.count()):
+            area = self.tabs.widget(i)
+            body = area.widget() if isinstance(area, QScrollArea) else None
+            if body is not None:
+                widths.append(body.sizeHint().width())
+        return max(widths) if widths else 0
+
     def _pages(self):
-        return (self.provider_page, self.behavior_page, self.tools_page,
-                self.mcp_page)
+        return (self.profile_page, self.behavior_page, self.tools_page,
+                self.utility_page, self.mcp_page, self.connect_page)
 
     def _load_from_config(self):
         cfg = get_config()
         for page in self._pages():
-            # A page that cannot show the config (say a hand-edited
-            # "rerank_top_n": "8") keeps its baseline None and writes
-            # nothing; the others must still open and save. Same rule as
-            # the Preferences pages (_PrefsPageBase._load).
             try:
                 page.load(cfg)
             except Exception as e:
@@ -156,39 +186,30 @@ class SettingsDialog(QDialog):
                         f"to load: {e}\n")
                 except ImportError:
                     pass
+        # Utility choices and the Connect box need the loaded profile labels
+        # and MCP server fields (signals do not fire during load).
+        self.utility_page.set_profile_labels(
+            list(self.profile_page.profiles()))
+        self.connect_page.set_server_fields(
+            cfg.mcp_server_host, str(cfg.mcp_server_port),
+            cfg.mcp_server_auth_token or "")
 
     @staticmethod
     def _profiles_missing_base_url(profiles) -> list:
-        """Sorted labels of profiles with no Base URL, which cannot work.
-
-        LLMClient builds every request URL as base_url + a path, so a blank
-        one yields a relative path and a network error nowhere near the
-        cause. Resolution deliberately does not substitute the provider
-        preset here — a silent substitution is issue #75's shape — so the
-        blank has to be surfaced instead.
-        """
+        """Sorted labels of profiles with no Base URL, which cannot work."""
         return sorted(
             label for label, prof in profiles.items()
             if not (getattr(prof, "base_url", "") or "").strip())
 
     def _confirm_incomplete_profiles(self, profiles) -> bool:
-        """Ask before saving a profile that cannot work. True to proceed.
-
-        Covers both ways a Base URL is unusable — blank, or still carrying a
-        preset placeholder — in a single question, so a config with one of
-        each is not two dialogs deep before it can be saved.
-
-        A question rather than a refusal: a config may already carry a
-        half-filled profile the user never selects, and blocking OK on it
-        would strand every unrelated setting in this dialog.
-        """
+        """Ask before saving a profile that cannot work. True to proceed."""
         problems = []
         blank = self._profiles_missing_base_url(profiles)
         if blank:
             problems.append(translate(
                 "SettingsDialog",
                 "No Base URL is set for: %s.") % ", ".join(blank))
-        unfilled = ProviderSection._profiles_with_url_placeholder(profiles)
+        unfilled = ProfileEditor._profiles_with_url_placeholder(profiles)
         if unfilled:
             problems.append(translate(
                 "SettingsDialog",
@@ -216,23 +237,19 @@ class SettingsDialog(QDialog):
 
     def _save(self):
         """OK: veto check, every page's changes, one save, one notify."""
-        # Commit the visible profile widgets first, so the veto sees the
-        # Base URL as typed.
-        section = self.provider_page.section
-        section.commit()
-        if not self._confirm_incomplete_profiles(section.profiles()):
+        self.profile_page._commit_current()
+        if not self._confirm_incomplete_profiles(
+                self.profile_page.profiles()):
             return
         cfg = get_config()
-        # Provider last: its #10 reranker default applies only while the
-        # live config is still at factory defaults, so an explicit choice
-        # the Tools page just wrote wins.
+        # Profile page last: its provider-switch reranker default applies
+        # only while the live config is still at factory defaults, so an
+        # explicit choice the Tools page just wrote wins.
         for page in (self.behavior_page, self.tools_page, self.mcp_page,
-                     self.provider_page):
+                     self.connect_page, self.utility_page, self.profile_page):
             page.apply_to(cfg)
-        self._remember_size()  # one write for OK, not a second in done()
+        self._remember_size()
         save_current_config()
-        # The chat panel (and anything else showing config-derived state)
-        # refreshes from this, whichever window saved (#99).
         notify_config_changed()
         for page in self._pages():
             page.after_save(cfg)

@@ -49,9 +49,9 @@ def page(qapp):
 
 def test_the_test_reranker_row_sits_in_the_utility_group(page):
     w = page._rerank_test_btn.parent()
-    while w is not None and w is not page.section.utility_group:
+    while w is not None and w is not page.utility_page.utility_group:
         w = w.parent()
-    assert w is page.section.utility_group
+    assert w is page.utility_page.utility_group
 
 
 def test_untouched_load_writes_nothing(page):
@@ -143,7 +143,8 @@ class TestConnectionProbe:
             def deleteLater(self):
                 pass
 
-        monkeypatch.setattr(pp_mod, "_TestConnectionThread", _T)
+        import freecad_ai.ui.settings_pages.profile_page as profile_mod
+        monkeypatch.setattr(profile_mod, "_TestConnectionThread", _T)
         return made
 
     def test_max_tokens_and_thinking_come_from_the_saved_config(
@@ -259,12 +260,12 @@ class TestProbeThreadsAreFreed:
         assert "down" in page._rerank_test_status.text()
 
 
-def test_the_dialog_page_saves_the_fallback_list(page):
+def test_the_dialog_page_saves_the_profile_order_as_the_fallback_chain(page):
     page.load(_cfg())
     section = page.section
-    section.fallback_picker.setCurrentIndex(
-        section.fallback_picker.findData("local"))
-    section.fallback_add_btn.click()
+    section.select_profile("local")
+    section._set_default("local")
     target = _cfg()
     page.apply_to(target)
-    assert target.fallback_profiles == ["local"]
+    assert list(target.profiles) == ["local", "cloud"]
+    assert target.active_profile == "local"

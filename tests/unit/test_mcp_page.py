@@ -153,17 +153,17 @@ def test_page_survives_bad_recipes(page):
 
 
 def test_reset_backup_failure_keeps_list(page, monkeypatch):
-    from freecad_ai.ui.settings_pages import mcp_page
+    from freecad_ai.ui.settings_pages import connect_page as agent_mod
     page.load(_agent_cfg([UNTESTED]))
 
     def _fail(*a, **k):
         raise OSError("read-only")
 
-    monkeypatch.setattr(mcp_page, "reset_recipes", _fail)
-    monkeypatch.setattr(mcp_page.QMessageBox, "question",
-                        lambda *a, **k: mcp_page.QMessageBox.Yes)
+    monkeypatch.setattr(agent_mod, "reset_recipes", _fail)
+    monkeypatch.setattr(agent_mod.QMessageBox, "question",
+                        lambda *a, **k: agent_mod.QMessageBox.Yes)
     warned = []
-    monkeypatch.setattr(mcp_page.QMessageBox, "warning",
+    monkeypatch.setattr(agent_mod.QMessageBox, "warning",
                         lambda *a, **k: warned.append(a))
     page._reset_agent_recipes()
     assert page._values()["mcp_agent_recipes"] == [UNTESTED]
@@ -171,12 +171,12 @@ def test_reset_backup_failure_keeps_list(page, monkeypatch):
 
 
 def test_reset_replaces_list_and_marks_dirty(page, monkeypatch, tmp_path):
-    from freecad_ai.ui.settings_pages import mcp_page
+    from freecad_ai.ui.settings_pages import connect_page as agent_mod
     page.load(_agent_cfg([UNTESTED]))
-    monkeypatch.setattr(mcp_page, "_config_dir", lambda: str(tmp_path))
-    monkeypatch.setattr(mcp_page.QMessageBox, "question",
-                        lambda *a, **k: mcp_page.QMessageBox.Yes)
-    monkeypatch.setattr(mcp_page.QMessageBox, "information",
+    monkeypatch.setattr(agent_mod, "_config_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(agent_mod.QMessageBox, "question",
+                        lambda *a, **k: agent_mod.QMessageBox.Yes)
+    monkeypatch.setattr(agent_mod.QMessageBox, "information",
                         lambda *a, **k: None)
     page._reset_agent_recipes()
     assert page._values()["mcp_agent_recipes"] == list(DEFAULT_AGENT_RECIPES)
@@ -250,9 +250,9 @@ def test_copy_resolves_the_token(page, qapp):
 
 
 def test_copy_failure_warns_and_copies_nothing(page, qapp, monkeypatch, tmp_path):
-    from freecad_ai.ui.settings_pages import mcp_page
+    from freecad_ai.ui.settings_pages import connect_page as agent_mod
     warned = []
-    monkeypatch.setattr(mcp_page.QMessageBox, "warning",
+    monkeypatch.setattr(agent_mod.QMessageBox, "warning",
                         lambda *a, **k: warned.append(a))
     qapp.clipboard().setText("before")
     page.load(_cfg())

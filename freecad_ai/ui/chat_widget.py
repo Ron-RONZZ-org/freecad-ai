@@ -1846,7 +1846,9 @@ class ChatDockWidget(QDockWidget):
     # ── Event filter (Enter to send, Up/Down for history) ───
 
     def eventFilter(self, obj, event):
-        if obj is self.input_edit and event.type() == QtCore.QEvent.KeyPress:
+        input_edit = getattr(self, "input_edit", None)
+        if (input_edit is not None and obj is input_edit
+                and event.type() == QtCore.QEvent.KeyPress):
             if self._handle_input_keypress(event):
                 return True
         chat = getattr(self, "chat_display", None)

@@ -167,7 +167,7 @@ def _fake_page(cfg, shown="chat"):
     fake._profiles = cfg.profiles
     fake._active_profile = cfg.active_profile
     fake._current_profile_label = shown
-    prof = cfg.profiles[shown]
+    prof = cfg.profiles["chat"]
     fake.provider_combo.currentIndex.return_value = -1  # keep prof.name
     fake.base_url_edit.text.return_value = prof.base_url
     fake.api_key_edit.text.return_value = prof.api_key
@@ -176,6 +176,7 @@ def _fake_page(cfg, shown="chat"):
     fake.compact_above_spin.value.return_value = 0
     fake._compact_shown = 0
     fake._compact_shown_value = prof.context_window
+    fake._thinking_value.return_value = None
     return fake
 
 
@@ -189,39 +190,39 @@ class TestProbesWriteToTheProbedProfile:
     job (TestProbeResult in test_provider_section.py)."""
 
     def test_vision_probe_writes_to_the_probed_profile(self):
-        from freecad_ai.ui.settings_pages.provider_page import ProviderPage
+        from freecad_ai.ui.settings_pages.profile_page import ProfilePage
         cfg = _two_profiles()
         fake = _fake_page(cfg, shown="rerank")
         fake._test_profile_label = "rerank"
 
-        ProviderPage._on_vision_probed(fake, True)
+        ProfilePage._on_vision_probed(fake, True)
 
-        fake.section.set_probe_result.assert_called_once_with(
+        fake.set_probe_result.assert_called_once_with(
             "rerank", vision=True)
 
     def test_capability_probe_writes_to_the_probed_profile(self):
-        from freecad_ai.ui.settings_pages.provider_page import ProviderPage
+        from freecad_ai.ui.settings_pages.profile_page import ProfilePage
         cfg = _two_profiles()
         fake = _fake_page(cfg, shown="rerank")
         fake._test_profile_label = "rerank"
 
-        ProviderPage._on_capabilities_detected(
+        ProfilePage._on_capabilities_detected(
             fake, {"vision": False, "tools": False, "thinking": True})
 
-        fake.section.set_probe_result.assert_called_once_with(
+        fake.set_probe_result.assert_called_once_with(
             "rerank", tools=False, thinking=True)
 
     def test_a_non_ollama_probe_reports_no_tools_or_thinking(self):
         """Non-Ollama providers emit only "vision": tools/thinking must
         stay unreported (None), not become False."""
-        from freecad_ai.ui.settings_pages.provider_page import ProviderPage
+        from freecad_ai.ui.settings_pages.profile_page import ProfilePage
         cfg = _two_profiles()
         fake = _fake_page(cfg, shown="rerank")
         fake._test_profile_label = "rerank"
 
-        ProviderPage._on_capabilities_detected(fake, {"vision": True})
+        ProfilePage._on_capabilities_detected(fake, {"vision": True})
 
-        fake.section.set_probe_result.assert_called_once_with(
+        fake.set_probe_result.assert_called_once_with(
             "rerank")
 
 
@@ -231,7 +232,7 @@ class TestStaleDetectionIsClearedPerProfile:
     answer is about something else."""
 
     def test_changing_the_model_clears_that_profiles_detection(self):
-        from freecad_ai.ui.provider_section import ProviderSection
+        from freecad_ai.ui.profile_editor import ProfileEditor
         cfg = _two_profiles()
         cfg.profiles["chat"].vision_detected = True
         cfg.profiles["chat"].tools_detected = True
@@ -239,7 +240,7 @@ class TestStaleDetectionIsClearedPerProfile:
         fake = _fake_page(cfg, shown="chat")
         fake.model_edit.text.return_value = "some-other-model"
 
-        ProviderSection._commit_profile_fields(fake)
+        ProfileEditor.commit(fake, cfg.profiles["chat"])
 
         prof = cfg.profiles["chat"]
         assert prof.model == "some-other-model"
@@ -248,19 +249,19 @@ class TestStaleDetectionIsClearedPerProfile:
         assert prof.thinking_detected is None
 
     def test_unchanged_model_keeps_the_detection(self):
-        from freecad_ai.ui.provider_section import ProviderSection
+        from freecad_ai.ui.profile_editor import ProfileEditor
         cfg = _two_profiles()
         cfg.profiles["chat"].vision_detected = True
         cfg.profiles["chat"].tools_detected = False
         fake = _fake_page(cfg, shown="chat")
 
-        ProviderSection._commit_profile_fields(fake)
+        ProfileEditor.commit(fake, cfg.profiles["chat"])
 
         assert cfg.profiles["chat"].vision_detected is True
         assert cfg.profiles["chat"].tools_detected is False
 
     def test_changing_the_provider_clears_that_profiles_detection(self):
-        from freecad_ai.ui.provider_section import ProviderSection
+        from freecad_ai.ui.profile_editor import ProfileEditor
         from freecad_ai.llm.providers import get_provider_names
         cfg = _two_profiles()
         cfg.profiles["chat"].vision_detected = True
@@ -268,19 +269,19 @@ class TestStaleDetectionIsClearedPerProfile:
         names = get_provider_names()
         fake.provider_combo.currentIndex.return_value = names.index("anthropic")
 
-        ProviderSection._commit_profile_fields(fake)
+        ProfileEditor.commit(fake, cfg.profiles["chat"])
 
         assert cfg.profiles["chat"].name == "anthropic"
         assert cfg.profiles["chat"].vision_detected is None
 
     def test_the_other_profiles_detection_is_untouched(self):
-        from freecad_ai.ui.provider_section import ProviderSection
+        from freecad_ai.ui.profile_editor import ProfileEditor
         cfg = _two_profiles()
         cfg.profiles["rerank"].vision_detected = False
         fake = _fake_page(cfg, shown="chat")
         fake.model_edit.text.return_value = "some-other-model"
 
-        ProviderSection._commit_profile_fields(fake)
+        ProfileEditor.commit(fake, cfg.profiles["chat"])
 
         assert cfg.profiles["rerank"].vision_detected is False
 
@@ -288,22 +289,22 @@ class TestStaleDetectionIsClearedPerProfile:
 @pytestmark_qt
 class TestVisionOverrideIsAProfileField:
     def test_commit_writes_the_override_into_the_shown_profile(self):
-        from freecad_ai.ui.provider_section import ProviderSection
+        from freecad_ai.ui.profile_editor import ProfileEditor
         cfg = _two_profiles()
         fake = _fake_page(cfg, shown="rerank")
         fake._vision_override_value = True
 
-        ProviderSection._commit_profile_fields(fake)
+        ProfileEditor.commit(fake, cfg.profiles["rerank"])
 
         assert cfg.profiles["rerank"].vision_override is True
         assert cfg.profiles["chat"].vision_override is None
 
     def test_showing_a_profile_renders_its_own_flags(self):
-        from freecad_ai.ui.provider_section import ProviderSection
+        from freecad_ai.ui.profile_editor import ProfileEditor
         cfg = _two_profiles()
         cfg.profiles["rerank"].vision_detected = False
         fake = _fake_page(cfg, shown="chat")
 
-        ProviderSection._show_profile(fake, "rerank")
+        ProfileEditor.show_profile(fake, cfg.profiles["rerank"], "rerank")
 
         fake._update_vision_ui.assert_called_once_with(cfg.profiles["rerank"])

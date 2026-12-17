@@ -96,8 +96,8 @@ class FreeCADAIProviderPrefs(_PrefsPageBase):
     def _after_saved(self, cfg):
         """saveSettings() cannot veto FreeCAD's OK, so warn after saving."""
         from ..i18n import translate
-        from .provider_section import ProviderSection
-        unfilled = ProviderSection._profiles_with_url_placeholder(cfg.profiles)
+        from .profile_editor import ProfileEditor
+        unfilled = ProfileEditor._profiles_with_url_placeholder(cfg.profiles)
         if unfilled:
             _warn(self.form,
                   translate("SettingsDialog", "Profile cannot be used as set up"),
