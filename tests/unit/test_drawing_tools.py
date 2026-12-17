@@ -497,6 +497,55 @@ class TestPageLayoutMath:
         assert (bbox[2] - bbox[0]) > 180.0
 
 
+
+class TestTitleBlockPlaceholders:
+    def _template(self):
+        from types import SimpleNamespace
+        return SimpleNamespace(EditableTexts={
+            "title": "ISO 5457 template",
+            "drawing_number": "DN",
+            "revision_index": "AAA",
+            "approval_person": "B. Hecate",
+            "creator": "A. Nemesis",
+            "part_material": "Stainless steel Mat.No. 1.4301",
+            "document_type": "Component Drawing",
+            "scale": "1 : 1",
+        })
+
+    def test_sample_material_and_names_are_cleared(self):
+        tmpl = self._template()
+        dt._apply_title_block(tmpl, {"title": "Water Cup Assembly"})
+        changed = dt._clear_template_placeholders(
+            tmpl, {"title": "Water Cup Assembly"}, "Water Cup Assembly")
+        assert changed is True
+        assert tmpl.EditableTexts["part_material"] == ""
+        assert tmpl.EditableTexts["approval_person"] == ""
+        assert tmpl.EditableTexts["creator"] == ""
+        assert tmpl.EditableTexts["drawing_number"] == ""
+        assert tmpl.EditableTexts["title"] == "Water Cup Assembly"
+        assert tmpl.EditableTexts["document_type"] == "Component Drawing"
+
+    def test_supplied_material_is_kept(self):
+        tmpl = self._template()
+        dt._apply_title_block(
+            tmpl, {"part_material": "Wood cup body, plastic lid"})
+        dt._clear_template_placeholders(
+            tmpl, {"part_material": "Wood cup body, plastic lid"}, "Cup")
+        assert tmpl.EditableTexts["part_material"] == "Wood cup body, plastic lid"
+        assert tmpl.EditableTexts["title"] == "Cup"
+
+    def test_export_clears_placeholder_material_when_not_given(
+            self, gui, doc, tmp_path):
+        result = dt._handle_export_drawing(
+            "pdf", str(tmp_path / "sheet.pdf"), objects=["Box"],
+            title_block={"title": "Box"}, page_name="BoxSheet")
+        assert result.success, result.error
+        template = next(o for o in doc.Objects
+                        if o.TypeId == "TechDraw::DrawSVGTemplate")
+        assert template.EditableTexts["title"] == "Box"
+        assert template.EditableTexts.get("part_material", "") == ""
+
+
 class TestExportPathResolution:
     def test_relative_filename_uses_configured_export_dir(
             self, gui, doc, tmp_path, tmp_config_dir, monkeypatch):

@@ -111,6 +111,51 @@ def _apply_title_block(template, title_block: dict | None):
     return True
 
 
+# Sample values baked into FreeCAD's ISO templates (A4/A3 ... minimal) that
+# must not leak into a generated drawing as if they described the user's part.
+_TEMPLATE_PLACEHOLDERS = {
+    "part_material": "Stainless steel Mat.No. 1.4301",
+    "title": "ISO 5457 template",
+    "drawing_number": "DN",
+    "revision_index": "AAA",
+    "approval_person": "B. Hecate",
+    "creator": "A. Nemesis",
+    "date_of_issue": "YYYY-MM-DD",
+    "sheet_number": "X / Y",
+}
+
+
+def _clear_template_placeholders(template, supplied_keys, page_label):
+    """Blank sample template texts that the caller did not override.
+
+    The stock TechDraw templates ship with example values (e.g. the material
+    "Stainless steel Mat.No. 1.4301", creator "A. Nemesis"). Those are not
+    facts about the user's model, so clear them unless title_block explicitly
+    supplied that field. The title defaults to the page label when still a
+    placeholder or empty.
+    """
+    if template is None:
+        return False
+    try:
+        texts = dict(template.EditableTexts)
+    except Exception:
+        return False
+    original = dict(texts)
+    supplied = set(supplied_keys or ())
+    for key, sample in _TEMPLATE_PLACEHOLDERS.items():
+        if key in supplied:
+            continue
+        if texts.get(key) == sample:
+            texts[key] = ""
+    if "title" not in supplied and (
+            texts.get("title") in ("", _TEMPLATE_PLACEHOLDERS["title"])):
+        texts["title"] = page_label or ""
+    if texts == original:
+        return False
+    template.EditableTexts = texts
+    return True
+
+
 def _show_and_update_page(page):
     """Show and update the page view provider; TechDrawGui needs that first."""
     if getattr(page, "ViewObject", None) is None:
@@ -983,6 +1028,10 @@ def _handle_export_drawing(
                 doc_touched = True
             if title_block:
                 _apply_title_block(page.Template, title_block)
+            _clear_template_placeholders(
+                page.Template,
+                title_block.keys() if isinstance(title_block, dict) else (),
+                page_label)
             if doc_touched or not views_ready:
                 doc.recompute()
                 _show_and_update_page(page)
@@ -994,6 +1043,9 @@ def _handle_export_drawing(
             tmpl = doc.addObject("TechDraw::DrawSVGTemplate", "Template")
             tmpl.Template = template_path
             _apply_title_block(tmpl, title_block)
+            _clear_template_placeholders(
+                tmpl, title_block.keys() if isinstance(title_block, dict) else (),
+                page_label)
             page.Template = tmpl
 
             layout_scale, spacing, area, positions = _plan_projection_layout(
@@ -1089,7 +1141,9 @@ EXPORT_DRAWING = ToolDefinition(
         "repeated exports do not recompute projections. `objects` is required: "
         "pass the explicit object names to project. This is a GUI-only tool: "
         "it fails loudly in the console binary because TechDrawGui cannot load "
-        "there — never emulate a sheet by drawing view geometry yourself."
+        "there — never emulate a sheet by drawing view geometry yourself. "
+        "Pass model-specific title_block fields such as part_material, title "
+        "and drawing_number; stock template sample values are cleared."
     ),
     category="file",
     parameters=[
@@ -1123,7 +1177,12 @@ EXPORT_DRAWING = ToolDefinition(
                   enum=["First angle", "Third angle"]),
         ToolParam("title_block", "object",
                   "Map of template EditableTexts fields to override, e.g. "
-                  '{"title": "Flip Tab", "drawing_number": "WC-FLIPTAB-001"}',
+                  '{"title": "Flip Tab", "drawing_number": "WC-FLIPTAB-001", '
+                  '"part_material": "Wood cup body, plastic lid"}. Other common '
+                  "fields: document_type, general_tolerances, revision_index, "
+                  "approval_person, creator, language_code, scale. Template "
+                  "sample values (like 'Stainless steel Mat.No. 1.4301') are "
+                  "cleared when not supplied.",
                   required=False),
         ToolParam("page_name", "string", "Label for the created TechDraw page",
                   required=False, default="Drawing"),

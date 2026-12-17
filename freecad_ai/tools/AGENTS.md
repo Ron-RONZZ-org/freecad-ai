@@ -32,8 +32,10 @@ search, optimisation, macro runner, reranker).
   and gaps), waits for asynchronous TechDraw HLR while pumping Qt events,
   centres the groups, and fails rather than exporting an incomplete sheet. `formats`
   writes PDF and/or SVG from one projection pass; compatible generated
-  pages/groups are reused without re-running HLR. Relative export filenames
-  resolve under the configured Export path.
+  pages/groups are reused without re-running HLR. Stock template sample
+  fields (material/creator/approver placeholders) are cleared unless the
+  caller supplies them in `title_block`. Relative export filenames resolve
+  under the configured Export path.
 - **`progress.py`** — thread-local `progress_context(callback)` /
   `report_progress(message)` for long-running main-thread handlers; the chat
   dock renders progress inside the live tool card (no-op when unset).
