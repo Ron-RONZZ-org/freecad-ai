@@ -93,6 +93,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Chat UI stays responsive while the model is responding.** The live-turn
+  refresh is now throttled instead of debounced (a fast token stream used to
+  reset the 80 ms timer on every token, so the bubble stood still until the
+  stream paused); the refresh no longer calls `setTextCursor`, which yanked
+  the scrollbar to the bottom on every tick; it pauses while the user is
+  dragging/scrolling or scrolled away from the live turn; folding or
+  unfolding a tool result from an earlier message works immediately during
+  streaming; and New Chat / Load are disabled while a turn is in flight.
 - **Doom-loop guard stays armed across read-only `execute_code` calls.** A
   snippet that only prints succeeds like a mutating tool did, and its success
   reset the repeat history, so identical repeated snippets were never caught.

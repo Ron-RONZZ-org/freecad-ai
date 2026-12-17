@@ -193,3 +193,132 @@ class TestAnchorsAndBlocks:
         assert colors["assistant_bg"] in html
         assert colors["assistant_label"] in html
         assert "#f5f5f5" not in html
+
+
+class TestStreamingResponsiveness:
+    def test_token_burst_does_not_keep_restarting_the_timer(self, qapp):
+        """A fast stream used to reset the single-shot timer on every token,
+        so the debounce never fired and the bubble stood still until the
+        response paused. Only an idle timer may be started."""
+        started = []
+        timer = SimpleNamespace(
+            isActive=lambda: bool(started),
+            start=lambda: started.append(True),
+        )
+        w = SimpleNamespace(_stream_timer=timer)
+        cw._schedule_stream_refresh(w)
+        cw._schedule_stream_refresh(w)
+        cw._schedule_stream_refresh(w)
+        assert len(started) == 1
+
+    def test_idle_timer_starts_again(self, qapp):
+        started = []
+        timer = SimpleNamespace(
+            isActive=lambda: False,
+            start=lambda: started.append(True),
+        )
+        w = SimpleNamespace(_stream_timer=timer)
+        cw._schedule_stream_refresh(w)
+        assert started == [True]
+
+    def test_refresh_is_skipped_while_user_scrolled_up(self, qapp):
+        b = _browser(qapp, width=300, height=120)
+        b.show()
+        w = SimpleNamespace(chat_display=b, _expanded_blocks=set())
+        cw.ChatDockWidget._append_html(
+            w, mv.render_message("assistant", "line\n" * 200))
+        qapp.processEvents()
+        cw._begin_streaming_display(w)
+        w._streaming_text = "first"
+        cw._refresh_streaming_display(w)
+        qapp.processEvents()
+        bar = b.verticalScrollBar()
+        bar.setValue(0)
+        before = b.document().toPlainText()
+        w._streaming_text = "second\n" * 50
+        cw._refresh_streaming_display(w)
+        assert bar.value() == 0
+        assert b.document().toPlainText() == before
+
+    def test_refresh_does_not_move_the_widget_cursor_to_the_end(self, qapp):
+        """The old refresh called setTextCursor, which scrolls the end into
+        view under a scrolled-up reader."""
+        b = _browser(qapp, width=300, height=120)
+        b.show()
+        w = SimpleNamespace(chat_display=b, _expanded_blocks=set())
+        cw.ChatDockWidget._append_html(
+            w, mv.render_message("assistant", "line\n" * 200))
+        qapp.processEvents()
+        bar = b.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        qapp.processEvents()
+        cw._begin_streaming_display(w)
+        w._streaming_text = "hello"
+        cw._refresh_streaming_display(w)
+        assert bar.value() >= bar.maximum() - 8
+
+    def test_toggle_on_an_earlier_block_rerenders_during_streaming(self, qapp):
+        w = SimpleNamespace(
+            _expanded_blocks=set(),
+            _streaming_active=True,
+            _live_tool_calls=[],
+            _streaming_thinking="",
+            _rerender_chat=MagicMock(),
+            _refresh_streaming_display=MagicMock(),
+        )
+        cw.ChatDockWidget._handle_anchor_click(
+            w, QtCore.QUrl("toggle:tool:old"))
+        assert "tool:old" in w._expanded_blocks
+        w._rerender_chat.assert_called_once()
+        w._refresh_streaming_display.assert_not_called()
+
+    def test_toggle_on_the_live_tool_refreshes_only_the_live_turn(self, qapp,
+                                                                 monkeypatch):
+        refreshed = []
+        monkeypatch.setattr(cw, "_refresh_streaming_display",
+                            lambda w: refreshed.append(w))
+        w = SimpleNamespace(
+            _expanded_blocks=set(),
+            _streaming_active=True,
+            _live_tool_calls=[{"id": "c1"}],
+            _streaming_thinking="",
+            _rerender_chat=MagicMock(),
+        )
+        cw.ChatDockWidget._handle_anchor_click(
+            w, QtCore.QUrl("toggle:tool:c1"))
+        assert "tool:c1" in w._expanded_blocks
+        assert refreshed == [w]
+        w._rerender_chat.assert_not_called()
+
+    def test_rerender_mid_turn_keeps_the_live_turn(self, qapp):
+        b = _browser(qapp)
+        w = SimpleNamespace(
+            chat_display=b,
+            mode_combo=SimpleNamespace(currentIndex=lambda: 1),
+            conversation=SimpleNamespace(messages=[
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+            ]),
+            _expanded_blocks=set(),
+            _streaming_active=True,
+            _streaming_text="still streaming",
+            _streaming_thinking="",
+            _live_tool_calls=[],
+            _live_notes=[],
+        )
+        cw.ChatDockWidget._rerender_chat(w)
+        plain = b.document().toPlainText()
+        assert "hello" in plain
+        assert "still streaming" in plain
+
+    def test_loading_disables_new_chat_and_load(self, qapp):
+        w = SimpleNamespace(
+            send_btn=MagicMock(), input_edit=MagicMock(),
+            _new_chat_btn=MagicMock(), _load_chat_btn=MagicMock(),
+        )
+        cw.ChatDockWidget._set_loading(w, True)
+        w._new_chat_btn.setEnabled.assert_called_with(False)
+        w._load_chat_btn.setEnabled.assert_called_with(False)
+        cw.ChatDockWidget._set_loading(w, False)
+        w._new_chat_btn.setEnabled.assert_called_with(True)
+        w._load_chat_btn.setEnabled.assert_called_with(True)

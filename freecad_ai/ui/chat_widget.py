@@ -52,6 +52,7 @@ from ..tools.registry import is_mutating_tool
 from ..utils.viewport import to_content_block
 from .message_view import (
     _get_theme_colors,
+    _thinking_key,
     get_chat_display_stylesheet,
     get_freecad_mode_name,
     refresh_theme_cache,
@@ -161,6 +162,23 @@ def _render_live_turn(widget):
     return "".join(parts)
 
 
+def _user_is_interacting(widget):
+    """True while the user is pressing/dragging in the chat view.
+
+    The live turn is rebuilt in place on a timer; swapping the document
+    between a link's press and release makes the click miss, and moving
+    the scrollbar under a dragged thumb fights the drag. Both resolve on
+    their own once the interaction ends.
+    """
+    if getattr(widget, "_chat_pointer_down", False):
+        return True
+    chat = getattr(widget, "chat_display", None)
+    try:
+        return bool(chat.verticalScrollBar().isSliderDown())
+    except Exception:
+        return False
+
+
 def _begin_streaming_display(widget):
     widget._streaming_active = True
     widget._streaming_text = ""
@@ -182,18 +200,30 @@ def _begin_streaming_display(widget):
         cursor.insertBlock()
     widget._stream_start_block = chat.document().blockCount() - 1
     cursor.insertHtml(_render_live_turn(widget))
-    chat.setTextCursor(cursor)
+    # Deliberately no chat.setTextCursor(cursor): on a read-only browser
+    # that calls ensureCursorVisible(), which scrolls to the end and
+    # fights the scroll position _restore_scroll just put back.
     _restore_scroll(widget, state)
 
 
 def _refresh_streaming_display(widget):
-    """Replace only the in-flight turn's blocks, preserving scroll position."""
+    """Replace only the in-flight turn's blocks, preserving scroll position.
+
+    Skipped while the user is scrolled away from the live turn or is
+    interacting with the view: the accumulated text stays in
+    ``_streaming_text`` and renders on the next tick after they return to
+    the bottom (or when the turn ends).
+    """
     if not getattr(widget, "_streaming_active", False):
         return
     chat = getattr(widget, "chat_display", None)
     if chat is None:
         return
     state = _capture_scroll(widget)
+    if state is not None and not state[0]:
+        return
+    if _user_is_interacting(widget):
+        return
     doc = chat.document()
     block = doc.findBlockByNumber(
         getattr(widget, "_stream_start_block", 0))
@@ -204,14 +234,21 @@ def _refresh_streaming_display(widget):
     cursor.movePosition(QTextCursor.End, QTextCursor.KeepAnchor)
     cursor.removeSelectedText()
     cursor.insertHtml(_render_live_turn(widget))
-    chat.setTextCursor(cursor)
     _restore_scroll(widget, state)
 
 
 def _schedule_stream_refresh(widget):
+    """Start the refresh timer iff it is idle (throttle, not debounce).
+
+    ``QTimer.start()`` restarts a running timer. Calling it on every
+    streamed token turned the 80 ms refresh into a debounce that a fast
+    stream kept resetting, so the live bubble only updated once the stream
+    paused. Starting only an inactive timer gives a steady cadence.
+    """
     timer = getattr(widget, "_stream_timer", None)
     if timer is not None:
-        timer.start()
+        if not timer.isActive():
+            timer.start()
     else:
         _refresh_streaming_display(widget)
 
@@ -1251,6 +1288,7 @@ class ChatDockWidget(QDockWidget):
         self._live_notes = []
         self._streaming_active = False
         self._stream_start_block = 0
+        self._chat_pointer_down = False
         self._expanded_blocks = set()
         self._retry_count = 0
         self._anchor_connected = False
@@ -1518,6 +1556,9 @@ class ChatDockWidget(QDockWidget):
         self.chat_display.document().setDefaultTextOption(text_option)
         self.chat_display.setStyleSheet(get_chat_display_stylesheet())
         self.chat_display.anchorClicked.connect(self._handle_anchor_click)
+        # Track press/release so the streaming re-render can stand down
+        # between a link's press and release (see _user_is_interacting).
+        self.chat_display.viewport().installEventFilter(self)
         layout.addWidget(self.chat_display, 1)
 
         # ── Attachment strip ──
@@ -1578,12 +1619,14 @@ class ChatDockWidget(QDockWidget):
         new_chat_btn.setMaximumWidth(100)
         new_chat_btn.clicked.connect(self._new_chat)
         footer.addWidget(new_chat_btn)
+        self._new_chat_btn = new_chat_btn
 
         load_chat_btn = QPushButton(translate("ChatDockWidget", "Load"))
         load_chat_btn.setMaximumWidth(60)
         load_chat_btn.setToolTip(translate("ChatDockWidget", "Load a previous chat session"))
         load_chat_btn.clicked.connect(self._load_chat)
         footer.addWidget(load_chat_btn)
+        self._load_chat_btn = load_chat_btn
 
         save_log_btn = QPushButton(translate("ChatDockWidget", "Save Log"))
         save_log_btn.setMaximumWidth(80)
@@ -1771,6 +1814,18 @@ class ChatDockWidget(QDockWidget):
         if obj is self.input_edit and event.type() == QtCore.QEvent.KeyPress:
             if self._handle_input_keypress(event):
                 return True
+        chat = getattr(self, "chat_display", None)
+        if chat is not None and obj is chat.viewport():
+            etype = event.type()
+            if etype in (QtCore.QEvent.MouseButtonPress,
+                         QtCore.QEvent.MouseButtonDblClick):
+                self._chat_pointer_down = True
+            elif etype == QtCore.QEvent.MouseButtonRelease:
+                self._chat_pointer_down = False
+                # A click that was held back from a link toggle / fold now
+                # needs its refreshed view; a no-op when nothing is streaming.
+                if getattr(self, "_streaming_active", False):
+                    _schedule_stream_refresh(self)
         return super().eventFilter(obj, event)
 
     def _handle_input_keypress(self, event) -> bool:
@@ -3344,7 +3399,8 @@ class ChatDockWidget(QDockWidget):
         if not cursor.atStart():
             cursor.insertBlock()
         cursor.insertHtml(html_str)
-        self.chat_display.setTextCursor(cursor)
+        # No setTextCursor: QTextEdit scrolls the new cursor into view,
+        # yanking a scrolled-up reader back to the end before _restore_scroll.
         _restore_scroll(self, state)
 
     def _rerender_chat(self):
@@ -3403,6 +3459,17 @@ class ChatDockWidget(QDockWidget):
             full_html = "".join(html_parts)
             state = _capture_scroll(self)
             self.chat_display.setHtml(full_html)
+            if getattr(self, "_streaming_active", False):
+                # A re-render mid-turn (block toggle, profile note) must keep
+                # the live turn, or the next refresh inserts it at a stale
+                # block number and the display goes blank/corrupt.
+                doc = self.chat_display.document()
+                cursor = QTextCursor(doc)
+                cursor.movePosition(QTextCursor.End)
+                if not cursor.atStart():
+                    cursor.insertBlock()
+                self._stream_start_block = doc.blockCount() - 1
+                cursor.insertHtml(_render_live_turn(self))
             _restore_scroll(self, state)
         except Exception:
             pass  # Keep existing display content on error
@@ -3449,7 +3516,20 @@ class ChatDockWidget(QDockWidget):
             else:
                 expanded.add(key)
             if getattr(self, "_streaming_active", False):
-                _refresh_streaming_display(self)
+                live_keys = {
+                    f"tool:{call['id']}"
+                    for call in getattr(self, "_live_tool_calls", [])
+                }
+                thinking = getattr(self, "_streaming_thinking", "")
+                if thinking:
+                    live_keys.add(_thinking_key(thinking))
+                if key in live_keys:
+                    _refresh_streaming_display(self)
+                else:
+                    # A tool result from an earlier message: re-render the
+                    # history (keeping the live turn) so the fold takes
+                    # effect now, not only when the response finishes.
+                    self._rerender_chat()
             else:
                 self._rerender_chat()
         elif url_str.startswith(("http://", "https://", "mailto:")):
@@ -3571,6 +3651,13 @@ class ChatDockWidget(QDockWidget):
         colors = _get_theme_colors()
         self.send_btn.setEnabled(True)
         self.input_edit.setReadOnly(loading)
+        # Starting a new chat or loading one mid-turn replaces the document
+        # under the streaming refresh and orphans the worker; only Stop and
+        # sending are available until the turn ends.
+        for attr in ("_new_chat_btn", "_load_chat_btn"):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.setEnabled(not loading)
         if loading:
             self.send_btn.setText("Stop")
             self.send_btn.setStyleSheet(
