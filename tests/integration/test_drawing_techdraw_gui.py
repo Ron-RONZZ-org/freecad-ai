@@ -43,9 +43,13 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
     result_file = tmp_path / "result.json"
     svg_path = tmp_path / "sheet.svg"
     pdf_path = tmp_path / "sheet.pdf"
+    dim_path = tmp_path / "dim.pdf"
     script = tmp_path / "run_drawing.py"
     script.write_text(textwrap.dedent(f"""\
         import json, os, sys, traceback
+        for _name in list(sys.modules):
+            if _name == "freecad_ai" or _name.startswith("freecad_ai."):
+                del sys.modules[_name]
         sys.path.insert(0, {PROJECT_ROOT!r})
         result = {{"ok": False, "error": ""}}
         try:
@@ -65,13 +69,25 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
             pdf = dt._handle_export_drawing(
                 "pdf", {str(pdf_path)!r}, objects=["Box"],
                 views=["Front", "Top"], page_name="TestPdf")
+            dim = dt._handle_export_drawing(
+                "pdf", {str(dim_path)!r}, objects=["Box"],
+                views=["Front", "Top", "Right"], dimensions=True,
+                title_block={{"title": "Dimensioned Box"}},
+                page_name="DimSheet")
+            dim_names = []
+            if dim.success and dim.data:
+                dim_page = doc.getObject(dim.data["page"])
+                dim_names = [v.Name for v in dim_page.Views
+                             if str(v.Name).startswith("FCAIDim")]
             result.update({{
                 "svg_success": svg.success, "svg_error": svg.error,
                 "svg_output": svg.output, "svg_data": svg.data,
                 "pdf_success": pdf.success, "pdf_error": pdf.error,
                 "pdf_output": pdf.output,
+                "dim_success": dim.success, "dim_error": dim.error,
+                "dim_names": dim_names,
             }})
-            ok = bool(svg.success and pdf.success)
+            ok = bool(svg.success and pdf.success and dim.success)
             if ok:
                 with open({str(svg_path)!r}, encoding="utf-8") as f:
                     svg_text = f.read()
@@ -105,7 +121,9 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
                       and result["svg_has_root"] and result["pdf_has_header"]
                       and len(views) == 3
                       and all(v["geometry"] > 0 for v in views)
-                      and result["svg_drawing_paths"] > 23)
+                      and result["svg_drawing_paths"] > 23
+                      and len(dim_names) == 3
+                      and os.path.getsize({str(dim_path)!r}) > 0)
             result["ok"] = ok
         except Exception:
             result["error"] = traceback.format_exc()
@@ -128,6 +146,7 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
     result = json.loads(result_file.read_text())
     assert result.get("ok"), result
     assert result["svg_success"] and result["pdf_success"]
+    assert result["dim_success"], result.get("dim_error")
     assert result["svg_has_root"] and result["pdf_has_header"]
     views = {v["type"]: v for v in result["views"]}
     assert set(views) == {"Front", "Top", "Right"}
@@ -135,3 +154,7 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
     assert views["Top"]["y"] < 0          # first-angle: top below front
     assert views["Right"]["x"] < 0        # first-angle: right left of front
     assert result["svg_drawing_paths"] > 23
+    assert result["dim_names"] == [
+        "FCAIDim_Front_Width", "FCAIDim_Front_Height",
+        "FCAIDim_Top_Height",
+    ]

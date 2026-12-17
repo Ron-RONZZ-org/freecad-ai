@@ -33,6 +33,13 @@ template, title block, and collision-free layout.
      `date_of_issue`, `legal_owner_1..4`, `approval_person`,
      `document_type`, `general_tolerances`, `part_material`,
      `language_code`).
+   - `dimensions`: set `true` for a dimensioned part drawing — adds one
+     overall size per model axis (length/width/height, chosen across the
+     orthographic views without duplicates) plus diameter dimensions for
+     full circular features. Isometric views are not dimensioned. It needs
+     the orthographic views to fit at the requested scale; if the auto-fit
+     had to shrink the scale, drop the isometric view or request a smaller
+     scale explicitly.
 3. Report the exported file path and format.
 
 ## Console / headless limitation

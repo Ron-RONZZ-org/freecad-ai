@@ -221,11 +221,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   better, centres the views there, and updates the template Scale field. `export_drawing` also accepts `formats`
   (e.g. `["pdf", "svg"]`) to write multiple formats from one projection pass,
   and reuses an existing compatible generated page/group without recomputing
-  projections. While waiting, the live tool card shows a progress line (views
-  ready / elapsed seconds) so a long projection on complex models does not
-  look like a freeze; the real-GUI integration test now checks that all
-  requested views have geometry, are aligned, and that the sheet actually
-  contains projected paths.
+  projections. `dimensions=true` adds automatic dimension annotations on
+  orthographic views: one overall size per model axis (deduplicated across
+  views) and a diameter for each visible full circle, with diagram padding
+  and spacing reserved so dimensions stay inside the sheet. Stock template
+  placeholder fields (such as the sample `part_material: "Stainless steel
+  Mat.No. 1.4301"` and placeholder creator/approver names) are cleared when
+  not supplied in `title_block`. While waiting, the live tool
+  card shows a progress line (views ready / elapsed seconds) so a long
+  projection on complex models does not look like a freeze; the real-GUI
+  integration test now checks that all requested views have geometry, are
+  aligned, and that the sheet actually contains projected paths.
 
 - **Several files attach in one drop, paste or file-picker selection.**
   The drop and paste handlers stopped at the first URL and the picker

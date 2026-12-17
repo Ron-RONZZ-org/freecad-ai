@@ -605,7 +605,7 @@ def _scale_candidates(requested_scale):
 
 
 def _plan_projection_layout(page, sources, view_names, projection,
-                            requested_scale, padding=3.0):
+                            requested_scale, padding=3.0, dimensions=False):
     """Choose (scale, spacing, area, positions) before HLR runs.
 
     Estimates projected view sizes from sampled source edges, lays them out
@@ -617,8 +617,13 @@ def _plan_projection_layout(page, sources, view_names, projection,
     view_sizes = _projected_view_sizes(sources, view_names)
     frame, title = _template_layout_rects(page)
     areas = _candidate_layout_areas(frame, title)
+    if dimensions:
+        padding = max(padding, _DIMENSION_PADDING)
+        spacing_candidates = (14.0, 12.0, 10.0, 8.0)
+    else:
+        spacing_candidates = (14.0, 12.0, 10.0, 8.0, 5.0, 3.0)
     best = None
-    for spacing in (14.0, 12.0, 10.0, 8.0, 5.0, 3.0):
+    for spacing in spacing_candidates:
         for scale in _scale_candidates(requested_scale):
             scaled = {name: (w * scale, h * scale)
                       for name, (w, h) in view_sizes.items()}
@@ -646,6 +651,144 @@ def _plan_projection_layout(page, sources, view_names, projection,
     positions, _bbox = _spread_layout(
         scaled, view_names, projection, spacing, area, padding)
     return scale, spacing, area, positions
+
+
+_ORTHO_VIEW_TYPES = frozenset({
+    "Front", "Top", "Bottom", "Left", "Right", "Rear",
+})
+_DIMENSION_GAP = 5.0
+_DIMENSION_PADDING = 8.0
+
+
+def _cross3(a, b):
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def _axis_label(vector) -> str:
+    """Return the model axis a projected view axis measures (X, Y or Z)."""
+    idx = max(range(3), key=lambda i: abs(vector[i]))
+    return ("X", "Y", "Z")[idx]
+
+
+def _full_circle_center(edge):
+    """Return a full visible circle's (center_x, center_y) in view coordinates."""
+    try:
+        curve = edge.Curve
+        if str(curve.TypeId) != "Part::GeomCircle":
+            return None
+        verts = list(getattr(edge, "Vertexes", []) or [])
+        if len(verts) > 1:
+            p0 = verts[0].Point
+            p1 = verts[-1].Point
+            if (abs(p0.x - p1.x) > 1e-6 or abs(p0.y - p1.y) > 1e-6
+                    or abs(p0.z - p1.z) > 1e-6):
+                return None
+        center = curve.Center
+        return float(center.x), float(center.y)
+    except Exception:
+        return None
+
+
+def _remove_auto_dimensions(doc, page) -> None:
+    """Remove dimensions previously added by the automatic annotator."""
+    for view in list(getattr(page, "Views", []) or []):
+        if not str(getattr(view, "Name", "")).startswith("FCAIDim"):
+            continue
+        try:
+            page.removeView(view)
+        except Exception:
+            pass
+        try:
+            doc.removeObject(view.Name)
+        except Exception:
+            pass
+
+
+def _make_auto_dimension(doc, page, view, name, dim_type, subelements,
+                         x, y):
+    dim = doc.addObject("TechDraw::DrawViewDimension", name)
+    dim.Type = dim_type
+    dim.MeasureType = "Projected"
+    dim.References2D = [(view, subelements)]
+    dim.X = float(x)
+    dim.Y = float(y)
+    page.addView(dim)
+    return dim
+
+
+def _apply_auto_dimensions(doc, page, group, enabled, spacing=14.0) -> list:
+    """Add overall size and circular-feature dimensions to orthographic views.
+
+    One overall dimension per model axis (X/Y/Z) is added across the
+    orthographic views, so a three-view part drawing shows length, width and
+    height once each without duplicate dimensions. Visible full circles get a
+    diameter dimension. Isometric views are never dimensioned.
+    """
+    _remove_auto_dimensions(doc, page)
+    if not enabled:
+        return []
+    gap = max(2.5, min(6.0, float(spacing) * 0.4))
+    added = []
+    seen_axes = set()
+    for view in list(getattr(group, "Views", []) or []):
+        view_type = str(getattr(view, "Type", ""))
+        if view_type not in _ORTHO_VIEW_TYPES:
+            continue
+        axes = _VIEW_AXES.get(view_type)
+        if axes is None:
+            continue
+        direction, x_axis = axes
+        y_axis = _cross3(direction, x_axis)
+        try:
+            verts = list(view.getVisibleVertexes() or [])
+            edges = list(view.getVisibleEdges() or [])
+        except Exception:
+            continue
+        if not verts:
+            continue
+        xs = [float(v.x) for v in verts]
+        ys = [float(v.y) for v in verts]
+        minx, maxx = min(xs), max(xs)
+        miny, maxy = min(ys), max(ys)
+        width = maxx - minx
+        height = maxy - miny
+        if width <= 1e-6 or height <= 1e-6:
+            continue
+
+        x_label = _axis_label(x_axis)
+        if x_label not in seen_axes:
+            seen_axes.add(x_label)
+            i_min = min(range(len(verts)), key=lambda i: verts[i].x)
+            i_max = max(range(len(verts)), key=lambda i: verts[i].x)
+            added.append(_make_auto_dimension(
+                doc, page, view, f"FCAIDim_{view_type}_Width",
+                "DistanceX", [f"Vertex{i_min}", f"Vertex{i_max}"],
+                0.0, -(height / 2.0 + gap)))
+
+        y_label = _axis_label(y_axis)
+        if y_label not in seen_axes:
+            seen_axes.add(y_label)
+            i_min = min(range(len(verts)), key=lambda i: verts[i].y)
+            i_max = max(range(len(verts)), key=lambda i: verts[i].y)
+            added.append(_make_auto_dimension(
+                doc, page, view, f"FCAIDim_{view_type}_Height",
+                "DistanceY", [f"Vertex{i_min}", f"Vertex{i_max}"],
+                width / 2.0 + gap, 0.0))
+
+        for index, edge in enumerate(edges):
+            center = _full_circle_center(edge)
+            if center is None:
+                continue
+            cx, _cy = center
+            added.append(_make_auto_dimension(
+                doc, page, view, f"FCAIDim_{view_type}_Dia{index}",
+                "Diameter", [f"Edge{index}"],
+                cx, -(height / 2.0 + gap + 7.0)))
+    return added
 
 
 def _area_for_existing_projection(page, bbox, padding=1.0):
@@ -920,6 +1063,7 @@ def _handle_export_drawing(
     title_block: dict | None = None,
     page_name: str = "Drawing",
     formats: list | None = None,
+    dimensions: bool = False,
 ) -> ToolResult:
     """Create a native TechDraw page and export it as SVG and/or PDF."""
     try:
@@ -993,6 +1137,11 @@ def _handle_export_drawing(
         return ToolResult(
             success=False, output="", error="scale must be greater than 0"
         )
+    if isinstance(dimensions, str):
+        dimensions = dimensions.strip().lower() in (
+            "1", "true", "yes", "on", "auto", "dimensions")
+    else:
+        dimensions = bool(dimensions)
 
     def do(doc):
         sources = []
@@ -1037,6 +1186,11 @@ def _handle_export_drawing(
                 _show_and_update_page(page)
                 _wait_for_projections(group)
             _layout_projection_page(doc, page, group)
+            added_dims = _apply_auto_dimensions(
+                doc, page, group, dimensions,
+                _mm_value(getattr(group, "spacingX", 14.0)) or 14.0)
+            if added_dims:
+                doc.recompute()
         else:
             page = doc.addObject("TechDraw::DrawPage", page_label)
             page.Label = page_label
@@ -1049,7 +1203,8 @@ def _handle_export_drawing(
             page.Template = tmpl
 
             layout_scale, spacing, area, positions = _plan_projection_layout(
-                page, sources, view_names, projection, scale)
+                page, sources, view_names, projection, scale,
+                dimensions=dimensions)
             if abs(layout_scale - scale) > 1e-9:
                 report_progress(
                     f"Fitting drawing to page at {_format_scale_text(layout_scale)}...")
@@ -1065,6 +1220,10 @@ def _handle_export_drawing(
             _show_and_update_page(page)
             _wait_for_projections(group)
             _layout_projection_page(doc, page, group, area)
+            added_dims = _apply_auto_dimensions(
+                doc, page, group, dimensions, spacing)
+            if added_dims:
+                doc.recompute()
 
         targets = _output_targets(filename, selected_formats)
         files = {}
@@ -1143,7 +1302,9 @@ EXPORT_DRAWING = ToolDefinition(
         "it fails loudly in the console binary because TechDrawGui cannot load "
         "there — never emulate a sheet by drawing view geometry yourself. "
         "Pass model-specific title_block fields such as part_material, title "
-        "and drawing_number; stock template sample values are cleared."
+        "and drawing_number; stock template sample values are cleared. Set "
+        "dimensions=true for automatic overall size dimensions and diameters "
+        "of circular features on orthographic views."
     ),
     category="file",
     parameters=[
@@ -1186,6 +1347,12 @@ EXPORT_DRAWING = ToolDefinition(
                   required=False),
         ToolParam("page_name", "string", "Label for the created TechDraw page",
                   required=False, default="Drawing"),
+        ToolParam("dimensions", "boolean",
+                  "Add automatic dimension annotations: one overall size per "
+                  "model axis (length/width/height) and diameter dimensions "
+                  "for full circular features on the orthographic views "
+                  "(default False). Isometric views are never dimensioned.",
+                  required=False, default=False),
     ],
     handler=_handle_export_drawing,
 )

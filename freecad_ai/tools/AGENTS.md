@@ -34,8 +34,12 @@ search, optimisation, macro runner, reranker).
   writes PDF and/or SVG from one projection pass; compatible generated
   pages/groups are reused without re-running HLR. Stock template sample
   fields (material/creator/approver placeholders) are cleared unless the
-  caller supplies them in `title_block`. Relative export filenames resolve
-  under the configured Export path.
+  caller supplies them in `title_block`; `sheet_number` defaults to `1 / 1`
+  rather than TechDraw's raw `0 / N` page counter. `dimensions=true` adds
+  automatic dimension annotations to orthographic views: one overall size
+  per model axis (deduplicated across views) and a diameter for each visible
+  full circle, with extra layout padding/spacing reserved for them.
+  Relative export filenames resolve under the configured Export path.
 - **`progress.py`** — thread-local `progress_context(callback)` /
   `report_progress(message)` for long-running main-thread handlers; the chat
   dock renders progress inside the live tool card (no-op when unset).

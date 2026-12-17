@@ -22,7 +22,7 @@ class TestToolDefinition:
         required = [p.name for p in dt.EXPORT_DRAWING.parameters if p.required]
         assert required == ["filename", "objects"]
         for name in ("format", "formats", "template", "views", "scale",
-                     "projection", "title_block", "page_name"):
+                     "projection", "title_block", "page_name", "dimensions"):
             assert name in names
         fmt = next(p for p in dt.EXPORT_DRAWING.parameters if p.name == "format")
         assert fmt.enum == ["svg", "pdf"]
@@ -510,6 +510,7 @@ class TestTitleBlockPlaceholders:
             "part_material": "Stainless steel Mat.No. 1.4301",
             "document_type": "Component Drawing",
             "scale": "1 : 1",
+            "sheet_number": "X / Y",
         })
 
     def test_sample_material_and_names_are_cleared(self):
@@ -544,6 +545,122 @@ class TestTitleBlockPlaceholders:
                         if o.TypeId == "TechDraw::DrawSVGTemplate")
         assert template.EditableTexts["title"] == "Box"
         assert template.EditableTexts.get("part_material", "") == ""
+
+
+
+class _Vec:
+    def __init__(self, x, y, z=0.0):
+        self.x = x
+        self.y = y
+        self.z = z
+
+
+class _FakeEdge:
+    def __init__(self, curve_type, center=None):
+        self.Curve = SimpleNamespace(
+            TypeId=curve_type, Center=center or _Vec(0, 0), Radius=5.0)
+        self.Vertexes = []
+
+
+class _FakeView:
+    def __init__(self, name, view_type, verts, edges=()):
+        self.Name = name
+        self.Type = view_type
+        self.X = 0.0
+        self.Y = 0.0
+        self._verts = verts
+        self._edges = list(edges)
+
+    def getVisibleVertexes(self):
+        return self._verts
+
+    def getVisibleEdges(self):
+        return self._edges
+
+
+class _FakePage:
+    def __init__(self):
+        self.Views = []
+
+    def addView(self, view):
+        self.Views.append(view)
+
+    def removeView(self, view):
+        if view in self.Views:
+            self.Views.remove(view)
+
+
+class _FakeDoc:
+    def __init__(self):
+        self.objects = {}
+
+    def addObject(self, type_id, name):
+        obj = SimpleNamespace(Name=name, TypeId=type_id, Label=name)
+        self.objects[name] = obj
+        return obj
+
+    def removeObject(self, name):
+        self.objects.pop(name, None)
+
+
+class TestAutoDimensions:
+    def _group(self):
+        front = _FakeView(
+            "Front", "Front",
+            [_Vec(-70.5, 9), _Vec(70.5, 9), _Vec(-70.5, -9), _Vec(70.5, -9)])
+        top = _FakeView(
+            "Top", "Top",
+            [_Vec(-70.5, 14), _Vec(70.5, 14), _Vec(-70.5, -14),
+             _Vec(70.5, -14)],
+            edges=[_FakeEdge("Part::GeomCircle", _Vec(-44.5, 0))])
+        right = _FakeView(
+            "Right", "Right",
+            [_Vec(-14, 9), _Vec(14, 9), _Vec(-14, -9), _Vec(14, -9)])
+        return SimpleNamespace(Views=[front, top, right])
+
+    def test_adds_one_dimension_per_model_axis_and_diameters(self):
+        doc = _FakeDoc()
+        page = _FakePage()
+        group = self._group()
+        added = dt._apply_auto_dimensions(doc, page, group, True, 14.0)
+        names = [d.Name for d in added]
+        assert names == [
+            "FCAIDim_Front_Width", "FCAIDim_Front_Height",
+            "FCAIDim_Top_Height", "FCAIDim_Top_Dia0",
+        ]
+        by_name = {d.Name: d for d in added}
+        assert by_name["FCAIDim_Front_Width"].Type == "DistanceX"
+        assert by_name["FCAIDim_Front_Height"].Type == "DistanceY"
+        assert by_name["FCAIDim_Top_Height"].Type == "DistanceY"
+        dia = by_name["FCAIDim_Top_Dia0"]
+        assert dia.Type == "Diameter"
+        assert dia.References2D[0][1] == ["Edge0"]
+        # Isometric views are ignored.
+        iso = _FakeView("Iso", "FrontTopRight",
+                        [_Vec(-10, 10), _Vec(10, -10)])
+        group.Views.append(iso)
+        added2 = dt._apply_auto_dimensions(doc, page, group, True, 14.0)
+        assert len(added2) == 4
+
+    def test_disabled_removes_previously_added_dimensions(self):
+        doc = _FakeDoc()
+        page = _FakePage()
+        group = self._group()
+        dt._apply_auto_dimensions(doc, page, group, True, 14.0)
+        assert any(v.Name.startswith("FCAIDim") for v in page.Views)
+        added = dt._apply_auto_dimensions(doc, page, group, False, 14.0)
+        assert added == []
+        assert not any(v.Name.startswith("FCAIDim") for v in page.Views)
+
+    def test_reapplying_does_not_duplicate_dimensions(self):
+        doc = _FakeDoc()
+        page = _FakePage()
+        group = self._group()
+        dt._apply_auto_dimensions(doc, page, group, True, 14.0)
+        dt._apply_auto_dimensions(doc, page, group, True, 14.0)
+        names = [v.Name for v in page.Views if v.Name.startswith("FCAIDim")]
+        assert len(names) == 4
+
 
 
 class TestExportPathResolution:
