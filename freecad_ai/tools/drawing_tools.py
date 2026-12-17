@@ -162,6 +162,7 @@ def _wait_for_projections(group, timeout: float = _PROJECTION_TIMEOUT_S):
         from ..ui.compat import QtWidgets
     except ImportError:
         QtWidgets = None
+    from .progress import report_progress
     views = list(getattr(group, "Views", []) or [])
     if not views:
         return
@@ -170,15 +171,28 @@ def _wait_for_projections(group, timeout: float = _PROJECTION_TIMEOUT_S):
         if QtWidgets is not None:
             QtWidgets.QApplication.processEvents()
 
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
+    last_report = 0.0
+    last_ready = -1
     while time.monotonic() < deadline:
         _pump()
-        if all(_projection_is_ready(v) for v in views):
+        ready = sum(1 for v in views if _projection_is_ready(v))
+        now = time.monotonic()
+        if ready != last_ready or now - last_report >= 1.0:
+            report_progress(
+                "Computing TechDraw projections: "
+                f"{ready}/{len(views)} views ready "
+                f"({now - started:.0f}s)")
+            last_ready = ready
+            last_report = now
+        if ready == len(views):
             # Let the group's auto-distribute update settle, then re-check.
             for _ in range(3):
                 _pump()
                 time.sleep(0.02)
             if all(_projection_is_ready(v) for v in views):
+                report_progress("TechDraw projections ready; writing sheet...")
                 return
         time.sleep(0.05)
     pending = [
@@ -301,6 +315,10 @@ def _handle_export_drawing(
         doc.recompute()
 
         _show_and_update_page(page)
+        from .progress import report_progress
+        report_progress(
+            f"Starting TechDraw projection ({len(sources)} object(s), "
+            f"{len(view_names)} view(s))...")
         _wait_for_projections(group)
         doc.recompute()
         _show_and_update_page(page)

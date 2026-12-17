@@ -61,8 +61,10 @@ dialogs, icons, and the PySide2/PySide6 compatibility shim.
   skip unchanged live-turn snapshots, back off the interval when a render is
   slow, and keep earlier tool folds working during streaming. Token/thinking
   deltas are coalesced briefly in the worker (`_emit_worker_stream_delta`)
-  before crossing Qt's queued-signal boundary. New Chat / Load are disabled
-  while a turn runs.
+  before crossing Qt's queued-signal boundary. Long main-thread tools report
+  progress through `tools.progress.report_progress`; `_execute_tool_call`
+  installs the callback and `_on_tool_progress` updates the live tool card.
+  New Chat / Load are disabled while a turn runs.
 - **Translations:** every user-facing string uses
   `translate("<Context>", "<literal>")` (contexts: `SettingsDialog`,
   `ChatDockWidget`, `MessageView`, etc.); no variables/conditionals inside

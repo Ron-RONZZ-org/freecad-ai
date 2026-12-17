@@ -477,14 +477,22 @@ def render_tool_call(tool_name: str, call_id: str, started: bool = True,
     if started:
         calling_text = translate("MessageView", "Calling {}...").format(
             '<b>{}</b>'.format(html.escape(tool_name)))
-        return (
+        parts = [
             f'<div style="margin: 4px 0; padding: 6px 10px; '
             f'background-color: {colors["tool_success_bg"]}; '
             f'border-left: 3px solid {colors["tool_success_border"]}; '
             f'border-radius: 0 4px 4px 0; font-size: 12px;">'
-            f'<span style="color: {colors["tool_success_text"]};">&#9881; {{}}</span>'
-            '</div>'.format(calling_text)
-        )
+            f'<span style="color: {colors["tool_success_text"]};">&#9881; {calling_text}</span>'
+        ]
+        if output and output.strip():
+            parts.append(
+                f'<div style="margin: 4px 0 0 0; padding: 4px 8px; '
+                f'background-color: {colors["tool_output_bg"]}; '
+                f'font-size: 11px; color: {colors["stdout_text"]}; '
+                f'white-space: pre-wrap;">'
+                f'{html.escape(output.strip())}</div>')
+        parts.append('</div>')
+        return "".join(parts)
     else:
         if success:
             icon = "&#10003;"

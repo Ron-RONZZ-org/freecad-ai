@@ -3335,6 +3335,24 @@ class ChatDockWidget(QDockWidget):
         self._turn_notes.append(text)
         self._append_html(_render_note(text))
 
+    def _on_tool_progress(self, tool_name, message):
+        """Show a tool handler's progress line in its live tool card."""
+        calls = getattr(self, "_live_tool_calls", None) or []
+        call = next(
+            (c for c in reversed(calls)
+             if c.get("name") == tool_name and c.get("started")),
+            None)
+        if call is None:
+            call = next(
+                (c for c in reversed(calls) if c.get("name") == tool_name),
+                None)
+        if call is None:
+            return
+        if call.get("output") == message:
+            return
+        call["output"] = message
+        _schedule_stream_refresh(self)
+
     @Slot(str, str)
     def _execute_tool_call(self, tool_name, arguments_json):
         """Execute a tool call on the main thread. Connected to worker's tool_exec_requested signal."""
@@ -3347,7 +3365,10 @@ class ChatDockWidget(QDockWidget):
                 arguments = json.loads(arguments_json)
             except json.JSONDecodeError:
                 arguments = {}
-            tool_result = self._tool_registry.execute(tool_name, arguments)
+            from ..tools.progress import progress_context
+            with progress_context(
+                    lambda msg: self._on_tool_progress(tool_name, msg)):
+                tool_result = self._tool_registry.execute(tool_name, arguments)
             result = {
                 "success": tool_result.success,
                 "output": tool_result.output,

@@ -358,6 +358,22 @@ class TestStreamingCostControls:
         assert intervals
         assert intervals[0] >= cw._STREAM_REFRESH_MS
 
+    def test_tool_progress_updates_the_live_tool_card(self, monkeypatch):
+        refreshed = []
+        monkeypatch.setattr(cw, "_schedule_stream_refresh",
+                            lambda w: refreshed.append(w))
+        calls = [{"name": "export_drawing", "id": "c1", "started": True,
+                  "success": True, "output": ""}]
+        w = SimpleNamespace(_live_tool_calls=calls)
+        cw.ChatDockWidget._on_tool_progress(
+            w, "export_drawing", "Computing TechDraw projections: 1/3 views ready")
+        assert calls[0]["output"].startswith("Computing TechDraw")
+        assert refreshed == [w]
+        count = len(refreshed)
+        cw.ChatDockWidget._on_tool_progress(
+            w, "export_drawing", "Computing TechDraw projections: 1/3 views ready")
+        assert len(refreshed) == count  # identical line does not re-render
+
     def test_worker_coalesces_a_token_burst(self, qapp, monkeypatch):
         from freecad_ai.core.conversation import Conversation
         clock = [0.0]

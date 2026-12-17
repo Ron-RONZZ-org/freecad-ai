@@ -28,6 +28,9 @@ search, optimisation, macro runner, reranker).
   for asynchronous TechDraw HLR/auto-distribution to settle while pumping Qt
   events, and fails rather than exporting an incomplete sheet. Relative
   export filenames resolve under the configured Export path.
+- **`progress.py`** — thread-local `progress_context(callback)` /
+  `report_progress(message)` for long-running main-thread handlers; the chat
+  dock renders progress inside the live tool card (no-op when unset).
 - **`fem_tools.py`** — `run_fem_analysis` builds a solve in a headless child
   (CalculiX) using `core/fem.py`.
 - **`parameter_tools.py`** — read/edit VarSet and Spreadsheet parameters;

@@ -213,9 +213,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   view.** `export_drawing` now waits (while pumping Qt events so the GUI
   stays responsive) for TechDraw's asynchronous HLR projections and group
   auto-distribution to finish before exporting, and fails with an actionable
-  error instead of writing an incomplete sheet. The real-GUI integration test
-  now checks that all requested views have geometry, are aligned, and that the
-  sheet actually contains projected paths.
+  error instead of writing an incomplete sheet. While waiting, the live tool
+  card shows a progress line (views ready / elapsed seconds) so a long
+  projection on complex models does not look like a freeze; the real-GUI
+  integration test now checks that all requested views have geometry, are
+  aligned, and that the sheet actually contains projected paths.
 
 - **Several files attach in one drop, paste or file-picker selection.**
   The drop and paste handlers stopped at the first URL and the picker

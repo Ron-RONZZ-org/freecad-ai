@@ -196,6 +196,14 @@ class TestExpandableBlocks:
             "assistant", "<think>abc</think>done", expanded_blocks={key})
         assert ">abc<" in expanded
 
+    def test_started_tool_call_shows_progress_line(self):
+        html = mv.render_tool_call(
+            "export_drawing", "call-1", started=True,
+            output="Computing TechDraw projections: 2/4 views ready (12s)")
+        assert "Calling" in html and "export_drawing" in html
+        assert "2/4 views ready (12s)" in html
+        assert "Computing TechDraw" in html
+
     def test_tool_output_collapsed_and_expanded(self):
         collapsed = mv.render_tool_call(
             "measure", "call-1", started=False, success=True,

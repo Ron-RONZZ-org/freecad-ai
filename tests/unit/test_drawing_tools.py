@@ -342,6 +342,28 @@ class _QtyZero:
 
 
 class TestProjectionWait:
+    def test_reports_progress_until_ready(self, monkeypatch):
+        reported = []
+        import freecad_ai.tools.progress as progress
+        monkeypatch.setattr(progress, "report_progress",
+                            lambda msg: reported.append(msg))
+
+        class _Ready:
+            Name = "ProjItem"
+            Label = "Front"
+            Type = "Front"
+            X = _QtyZero()
+            Y = _QtyZero()
+
+            def getVisibleEdges(self):
+                return ["edge"]
+
+        group = SimpleNamespace(Views=[_Ready()])
+        dt._wait_for_projections(group, timeout=1.0)
+        assert any("Computing TechDraw projections" in m for m in reported)
+        assert any("views ready" in m for m in reported)
+        assert any("writing sheet" in m for m in reported)
+
     def test_times_out_with_actionable_error(self):
         class _NeverReady:
             Name = "ProjItem"
