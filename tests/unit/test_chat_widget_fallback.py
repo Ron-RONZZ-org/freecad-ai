@@ -259,9 +259,6 @@ def test_the_session_log_carries_the_attempts(monkeypatch, tmp_config_dir):
                             "error": "HTTP 503"}])
     fake = SimpleNamespace(_worker=worker, conversation=Conversation(),
                            _append_html=MagicMock())
-    # tmp_config_dir already points config_mod.LOGS_DIR at a temp dir;
-    # chat_widget imported the real path by value, so follow it.
-    monkeypatch.setattr(cw, "LOGS_DIR", config_mod.LOGS_DIR)
     W._save_session_log(fake)
     [name] = os.listdir(config_mod.LOGS_DIR)
     with open(os.path.join(config_mod.LOGS_DIR, name)) as f:
@@ -520,7 +517,6 @@ def test_save_log_after_a_detach_keeps_the_trace(monkeypatch, tmp_config_dir):
     fake = _detach_fake(worker)
     W._detach_if_stuck(fake, worker)
     fake.conversation = Conversation()
-    monkeypatch.setattr(cw, "LOGS_DIR", config_mod.LOGS_DIR)
     W._save_session_log(fake)
     [name] = os.listdir(config_mod.LOGS_DIR)
     with open(os.path.join(config_mod.LOGS_DIR, name)) as f:
@@ -564,3 +560,19 @@ def test_the_detach_timeout_detaches_its_own_worker():
     fake._detach_if_stuck.assert_called_once_with(w2)
     assert fake._detach_pending == {first: w1}
     second.deleteLater.assert_called_once()
+
+
+def test_session_log_path_override_is_used(tmp_config_dir, tmp_path):
+    import os
+    from freecad_ai import config as config_mod
+    custom = tmp_path / "custom-logs"
+    config_mod._config = config_mod.AppConfig(
+        session_log_dir=str(custom))
+    worker = SimpleNamespace(_tool_results=[], fallback_attempts=[])
+    fake = SimpleNamespace(_worker=worker, conversation=Conversation(),
+                           _append_html=MagicMock())
+    W._save_session_log(fake)
+    assert custom.is_dir()
+    assert [n for n in os.listdir(custom) if n.startswith("session_")]
+    W._auto_save_log(fake)
+    assert (custom / "latest_session.json").is_file()

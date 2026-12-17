@@ -24,27 +24,12 @@ UNCLOSED_BLOCK_RE = re.compile(r"```(\w*)[ \t]*\n((?:(?!```).)*)\Z", re.DOTALL)
 # Match <think>...</think> blocks
 THINK_BLOCK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL)
 
-# Match inline `code`
-INLINE_CODE_RE = re.compile(r"`([^`]+)`")
-
-# Match **bold**
-BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
-
-# Match *italic*
-ITALIC_RE = re.compile(r"\*(.+?)\*")
-
-# Match ~~strike~~
-STRIKE_RE = re.compile(r"~~(.+?)~~")
-
-# Match [label](https://...) or [label](mailto:...)
-LINK_RE = re.compile(r"\[([^\]]+)\]\(((?:https?://|mailto:)[^\s)]+)\)")
-
-# Block-level markdown patterns
-HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
-UL_RE = re.compile(r"^\s*[-*+]\s+(.*)$")
-OL_RE = re.compile(r"^\s*\d+[.)]\s+(.*)$")
-QUOTE_RE = re.compile(r"^\s*>\s?(.*)$")
-HR_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
+# Anchors produced by Qt's Markdown renderer. Only these schemes may stay
+# clickable: a model can emit any URL, and QTextBrowser would otherwise make
+# javascript:/file: links clickable.
+_ALLOWED_LINK_SCHEMES = ("http://", "https://", "mailto:")
+_ANCHOR_RE = re.compile(r'<a\s+[^>]*href="([^"]*)"[^>]*>(.*?)</a>',
+                        re.DOTALL | re.IGNORECASE)
 
 _CACHED_THEME_NAME = None
 _CACHED_THEME_COLORS = None
@@ -265,8 +250,20 @@ def _thinking_key(thinking_text: str) -> str:
     return f"think:{digest}"
 
 
+def _should_render_markdown(role: str) -> bool:
+    """Read the per-role Markdown display preference from the live config."""
+    from ..config import get_config
+    cfg = get_config()
+    if role == "user":
+        return bool(getattr(cfg, "render_markdown_user", True))
+    if role == "assistant":
+        return bool(getattr(cfg, "render_markdown_assistant", True))
+    return True
+
+
 def render_message(role: str, content, *, reasoning_content: str | None = None,
-                   expanded_blocks=None, expand_thinking: bool = False) -> str:
+                   expanded_blocks=None, expand_thinking: bool = False,
+                   render_markdown: bool | None = None) -> str:
     """Render a single chat message as an HTML block.
 
     Args:
@@ -275,12 +272,16 @@ def render_message(role: str, content, *, reasoning_content: str | None = None,
         reasoning_content: Optional stored reasoning for an assistant message
         expanded_blocks: Set of toggled-open keys (thinking / tool blocks)
         expand_thinking: Force thinking blocks open (live streaming view)
+        render_markdown: Render content as Markdown (None = use the role's
+            Display setting; False = escaped plain text)
 
     Returns:
         HTML string for insertion into QTextBrowser
     """
     colors = _get_theme_colors()
     expanded_blocks = expanded_blocks or set()
+    if render_markdown is None:
+        render_markdown = _should_render_markdown(role)
 
     if role == "user":
         label = translate("MessageView", "You")
@@ -297,10 +298,10 @@ def render_message(role: str, content, *, reasoning_content: str | None = None,
 
     if isinstance(content, list):
         formatted_content = _format_content_blocks(
-            content, expanded_blocks, expand_thinking)
+            content, expanded_blocks, expand_thinking, render_markdown)
     else:
         formatted_content = _format_content(
-            content or "", expanded_blocks, expand_thinking)
+            content or "", expanded_blocks, expand_thinking, render_markdown)
 
     thinking_html = ""
     if reasoning_content:
@@ -620,13 +621,15 @@ def _render_thinking_block(thinking_text: str, expanded: bool = False,
 
 
 def _format_content_blocks(blocks: list, expanded_blocks=None,
-                           expand_thinking: bool = False) -> str:
+                           expand_thinking: bool = False,
+                           render_markdown: bool = True) -> str:
     """Convert a list of content blocks (text + images) to HTML."""
     parts = []
     for i, block in enumerate(blocks):
         if block.get("type") == "text":
             parts.append(_format_content(
-                block["text"], expanded_blocks, expand_thinking))
+                block["text"], expanded_blocks, expand_thinking,
+                render_markdown))
         elif block.get("type") == "image":
             data_uri = f"data:{block['media_type']};base64,{block['data']}"
             parts.append(
@@ -640,9 +643,15 @@ def _format_content_blocks(blocks: list, expanded_blocks=None,
 
 
 def _format_content(text: str, expanded_blocks=None,
-                    expand_thinking: bool = False) -> str:
-    """Convert markdown text to HTML (code, think, headings, lists, links)."""
+                    expand_thinking: bool = False,
+                    render_markdown: bool = True) -> str:
+    """Convert message text to HTML (code, think blocks, and Markdown prose)."""
     expanded_blocks = expanded_blocks or set()
+    if not render_markdown:
+        return (
+            '<div style="white-space: pre-wrap;">'
+            f'{html.escape(text)}</div>'
+        )
     parts = []
     last_end = 0
 
@@ -694,104 +703,49 @@ def _format_content(text: str, expanded_blocks=None,
     return "".join(parts)
 
 
+def _sanitize_markdown_links(fragment: str) -> str:
+    """Keep only http/https/mailto anchors; other schemes become plain text."""
+    def _replace(match):
+        href = match.group(1).strip()
+        inner = match.group(2)
+        if href.lower().startswith(_ALLOWED_LINK_SCHEMES):
+            return match.group(0)
+        # Drop the anchor but keep its visible label (already escaped/HTML).
+        return re.sub(r'\s*color:#[0-9a-fA-F]{3,8};?', '', inner)
+
+    return _ANCHOR_RE.sub(_replace, fragment)
+
+
 def _format_markdown_text(text: str) -> str:
-    """Render prose markdown blocks to Qt rich-text HTML."""
+    """Render Markdown prose to Qt rich-text HTML with Qt's real parser."""
+    if not text.strip():
+        return ""
+    from .compat import QtGui
+    doc = QtGui.QTextDocument()
+    # Chat prose is untrusted model/user text: neutralize raw HTML before the
+    # Markdown renderer sees it (Qt's Markdown parser drops raw tags silently
+    # rather than displaying them, and we never want active HTML anyway).
+    source = (text.replace("&", "&amp;")
+                  .replace("<", "&lt;")
+                  .replace(">", "&gt;"))
+    dialect = getattr(QtGui.QTextDocument, "MarkdownDialectGitHub", None)
+    if dialect is not None:
+        doc.setMarkdown(source, dialect)
+    else:
+        doc.setMarkdown(source)
+    full = doc.toHtml()
+    # Embed only the rendered body fragment; the outer chat message already
+    # supplies its own background, font and bubble. Normalize Qt's XHTML
+    # self-closing tags so both PySide2/Qt5 and PySide6/Qt6 output is stable.
+    body_start = full.find("<body")
+    if body_start != -1:
+        body_start = full.find(">", body_start) + 1
+        body_end = full.rfind("</body>")
+        fragment = full[body_start:body_end] if body_end != -1 else full[body_start:]
+    else:
+        fragment = full
+    fragment = fragment.replace("<br />", "<br>").replace("<hr />", "<hr>")
+    fragment = _sanitize_markdown_links(fragment)
     colors = _get_theme_colors()
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    out = []
-    i = 0
-    heading_sizes = {1: 18, 2: 16, 3: 14, 4: 13, 5: 12, 6: 11}
-    while i < len(lines):
-        line = lines[i]
-        stripped = line.strip()
-        if not stripped:
-            out.append("<br>")
-            i += 1
-            continue
-        if HR_RE.match(stripped):
-            out.append("<hr><br>")
-            i += 1
-            continue
-        heading = HEADING_RE.match(stripped)
-        if heading:
-            size = heading_sizes[len(heading.group(1))]
-            out.append(
-                f'<div style="font-size: {size}px; font-weight: bold; '
-                f'margin: 6px 0 2px 0;">'
-                f'{_format_inline(html.escape(heading.group(2)))}</div><br>')
-            i += 1
-            continue
-        ul = UL_RE.match(line)
-        if ul:
-            out.append('<ul style="margin: 2px 0;">')
-            while i < len(lines):
-                ul = UL_RE.match(lines[i])
-                if not ul:
-                    break
-                out.append(
-                    f'<li>{_format_inline(html.escape(ul.group(1)))}</li>')
-                i += 1
-            out.append('</ul><br>')
-            continue
-        ol = OL_RE.match(line)
-        if ol:
-            out.append('<ol style="margin: 2px 0;">')
-            while i < len(lines):
-                ol = OL_RE.match(lines[i])
-                if not ol:
-                    break
-                out.append(
-                    f'<li>{_format_inline(html.escape(ol.group(1)))}</li>')
-                i += 1
-            out.append('</ol><br>')
-            continue
-        quote = QUOTE_RE.match(line)
-        if quote:
-            quoted = []
-            while i < len(lines):
-                quote = QUOTE_RE.match(lines[i])
-                if not quote:
-                    break
-                quoted.append(_format_inline(html.escape(quote.group(1))))
-                i += 1
-            out.append(
-                f'<div style="margin: 4px 0; padding-left: 8px; '
-                f'border-left: 3px solid {colors["code_border"]}; '
-                f'color: {colors["code_text"]};">'
-                + "<br>".join(quoted) + "</div><br>")
-            continue
-        out.append(_format_inline(html.escape(line)))
-        out.append("<br>")
-        i += 1
-    while out and out[-1] == "<br>":
-        out.pop()
-    return "".join(out)
-
-
-def _format_inline(text: str) -> str:
-    """Apply inline formatting to already-escaped HTML text."""
-    colors = _get_theme_colors()
-
-    # Inline code
-    text = INLINE_CODE_RE.sub(
-        '<code style="background-color: {bg}; color: {fg}; padding: 1px 4px; '
-        'border-radius: 3px; font-family: monospace;">\\1</code>'.format(
-            bg=colors["inline_code_bg"],
-            fg=colors["inline_code_text"],
-        ),
-        text
-    )
-    # Links (only http/https/mailto — never javascript:/file:)
-    def _link(match):
-        label = match.group(1)
-        url = match.group(2)
-        return (f'<a href="{url}" style="color: {colors["user_label"]};">'
-                f'{label}</a>')
-    text = LINK_RE.sub(_link, text)
-    # Strikethrough
-    text = STRIKE_RE.sub(r"<s>\1</s>", text)
-    # Bold
-    text = BOLD_RE.sub(r"<b>\1</b>", text)
-    # Italic
-    text = ITALIC_RE.sub(r"<i>\1</i>", text)
-    return text
+    fragment = fragment.replace("color:#0000ff", f"color:{colors['user_label']}")
+    return fragment.strip()

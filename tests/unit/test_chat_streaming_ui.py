@@ -323,3 +323,55 @@ class TestStreamingResponsiveness:
         cw.ChatDockWidget._set_loading(w, False)
         w._new_chat_btn.setEnabled.assert_called_with(True)
         w._load_chat_btn.setEnabled.assert_called_with(True)
+
+
+class TestStreamingCostControls:
+    def test_unchanged_live_turn_is_not_rerendered(self, qapp, monkeypatch):
+        b = _browser(qapp, width=300, height=200)
+        w = SimpleNamespace(chat_display=b, _expanded_blocks=set())
+        cw.ChatDockWidget._append_html(
+            w, mv.render_message("assistant", "old"))
+        cw._begin_streaming_display(w)
+        w._streaming_text = "first"
+        calls = []
+
+        def render(widget):
+            calls.append(1)
+            return '<div>live</div>'
+
+        monkeypatch.setattr(cw, "_render_live_turn", render)
+        cw._refresh_streaming_display(w)
+        cw._refresh_streaming_display(w)
+        assert len(calls) == 1
+
+    def test_slow_render_backs_off_the_refresh_interval(self, qapp):
+        b = _browser(qapp, width=300, height=200)
+        intervals = []
+        timer = SimpleNamespace(setInterval=lambda v: intervals.append(v))
+        w = SimpleNamespace(chat_display=b, _expanded_blocks=set(),
+                            _stream_timer=timer)
+        cw.ChatDockWidget._append_html(
+            w, mv.render_message("assistant", "old"))
+        cw._begin_streaming_display(w)
+        w._streaming_text = "first"
+        cw._refresh_streaming_display(w)
+        assert intervals
+        assert intervals[0] >= cw._STREAM_REFRESH_MS
+
+    def test_worker_coalesces_a_token_burst(self, qapp, monkeypatch):
+        from freecad_ai.core.conversation import Conversation
+        clock = [0.0]
+        monkeypatch.setattr(cw.time, "monotonic", lambda: clock[0])
+        worker = cw._LLMWorker(Conversation(messages=[
+            {"role": "user", "content": "hi"}]), "S")
+        got = []
+        worker.token_received.connect(got.append)
+        cw._emit_worker_stream_delta(worker, "token",
+                                     worker.token_received, "a")
+        cw._emit_worker_stream_delta(worker, "token",
+                                     worker.token_received, "b")
+        cw._emit_worker_stream_delta(worker, "token",
+                                     worker.token_received, "c")
+        assert got == ["a"]
+        cw._flush_worker_stream_deltas(worker)
+        assert "".join(got) == "abc"

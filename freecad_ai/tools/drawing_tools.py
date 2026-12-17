@@ -115,6 +115,83 @@ def _show_and_update_page(page):
     QtWidgets.QApplication.processEvents()
 
 
+_PROJECTION_TIMEOUT_S = 240.0
+
+
+def _view_has_geometry(view) -> bool:
+    """True once TechDraw has produced visible/hidden geometry for *view*."""
+    for method_name in ("getVisibleEdges", "getVisibleVertexes",
+                        "getHiddenEdges", "getHiddenVertexes"):
+        method = getattr(view, method_name, None)
+        if method is None:
+            continue
+        try:
+            if method():
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _projection_is_ready(view) -> bool:
+    if not _view_has_geometry(view):
+        return False
+    try:
+        if str(getattr(view, "Type", "")) == "Front":
+            return True
+        x = getattr(view, "X", None)
+        y = getattr(view, "Y", None)
+        x_val = x.Value if hasattr(x, "Value") else float(str(x).split()[0])
+        y_val = y.Value if hasattr(y, "Value") else float(str(y).split()[0])
+        return abs(x_val) > 1e-9 or abs(y_val) > 1e-9
+    except Exception:
+        return True
+
+
+def _wait_for_projections(group, timeout: float = _PROJECTION_TIMEOUT_S):
+    """Wait for TechDraw's asynchronous HLR to finish for every child view.
+
+    DrawPage/DrawProjGroup computes projections in background HLR workers;
+    an export launched right after ``doc.recompute()`` races those workers
+    and can produce a blank or partial sheet (e.g. only one misplaced
+    view). Pump Qt events while waiting so the GUI stays responsive, then
+    verify every child view has geometry and auto-distribution positions.
+    """
+    import time
+    try:
+        from ..ui.compat import QtWidgets
+    except ImportError:
+        QtWidgets = None
+    views = list(getattr(group, "Views", []) or [])
+    if not views:
+        return
+
+    def _pump():
+        if QtWidgets is not None:
+            QtWidgets.QApplication.processEvents()
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        _pump()
+        if all(_projection_is_ready(v) for v in views):
+            # Let the group's auto-distribute update settle, then re-check.
+            for _ in range(3):
+                _pump()
+                time.sleep(0.02)
+            if all(_projection_is_ready(v) for v in views):
+                return
+        time.sleep(0.05)
+    pending = [
+        f"{getattr(v, 'Label', getattr(v, 'Name', '?'))}"
+        for v in views if not _projection_is_ready(v)
+    ]
+    raise RuntimeError(
+        "TechDraw projection did not finish within "
+        f"{int(timeout)}s (unfinished views: {', '.join(pending) or 'unknown'}). "
+        "The sheet was not exported rather than writing an incomplete PDF/SVG."
+    )
+
+
 def _add_views(doc, page, sources, views, projection, scale):
     """Create the DrawProjGroup and its projections, returning the group."""
     group = doc.addObject("TechDraw::DrawProjGroup", "ProjGroup")
@@ -224,8 +301,15 @@ def _handle_export_drawing(
         doc.recompute()
 
         _show_and_update_page(page)
+        _wait_for_projections(group)
+        doc.recompute()
+        _show_and_update_page(page)
 
-        target = os.path.abspath(os.path.expanduser(filename))
+        from ..config import resolve_export_path
+        target = resolve_export_path(filename)
+        parent = os.path.dirname(target)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         if fmt == "svg":
             techdraw_gui.exportPageAsSvg(page, target)
         else:
@@ -272,7 +356,9 @@ EXPORT_DRAWING = ToolDefinition(
     category="file",
     parameters=[
         ToolParam("format", "string", "Export format", enum=["svg", "pdf"]),
-        ToolParam("filename", "string", "Output file path"),
+        ToolParam("filename", "string",
+                  "Output file path (absolute paths are honored; relative or "
+                  "bare names resolve under the configured Export path)"),
         ToolParam("objects", "array",
                   "Explicit object names to project (required; no implicit "
                   "all-visible default)",

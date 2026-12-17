@@ -72,7 +72,7 @@ def _disk():
 
 
 ALL = ["FreeCADAIProviderPrefs", "FreeCADAIBehaviorPrefs",
-       "FreeCADAIToolsPrefs", "FreeCADAIMcpPrefs"]
+       "FreeCADAIStoragePrefs", "FreeCADAIToolsPrefs", "FreeCADAIMcpPrefs"]
 
 
 @pytest.fixture
@@ -91,13 +91,13 @@ def _ok(pages):
         pages[name].saveSettings()
 
 
-def test_four_distinct_class_names():
-    assert len({getattr(pp, n).__name__ for n in ALL}) == 4
+def test_five_distinct_class_names():
+    assert len({getattr(pp, n).__name__ for n in ALL}) == 5
 
 
 def test_titles(pages):
     assert [pages[n].form.windowTitle() for n in ALL] == \
-        ["Provider", "Behavior", "Tools", "MCP"]
+        ["Provider", "Behavior", "Storage", "Tools", "MCP"]
 
 
 def test_untouched_ok_writes_nothing(pages, notified):
@@ -261,7 +261,7 @@ class TestCloseHost:
         loose.form.deleteLater()
 
 
-def test_initgui_registers_the_four_pages_in_order():
+def test_initgui_registers_the_five_pages_in_order():
     src = open(os.path.join(PROJECT_ROOT, "InitGui.py"), encoding="utf-8").read()
     start = src.index("_pp.FreeCADAIProviderPrefs")
     block = src[start:src.index("addPreferencePage", start)]

@@ -16,8 +16,13 @@ Most other modules live in subpackages with their own `AGENTS.md`.
   `config.json`, migrates legacy parameter-store and flat-provider configs,
   and provides `get_config()`, `save_current_config()`,
   `add_config_listener()` / `notify_config_changed()`.
-  `conversations_dir()` resolves the chat history path override
-  (`chat_history_dir`, empty = `CONVERSATIONS_DIR`).
+  `conversations_dir()` / `conversations_dir_for()` resolve the chat history
+  path override (`chat_history_dir`, empty = `CONVERSATIONS_DIR`);
+  `session_logs_dir()` (empty = `LOGS_DIR`) and `exports_dir()` (empty =
+  `EXPORTS_DIR`) resolve their overrides, and `resolve_export_path()` honors
+  absolute export paths while joining relative/bare ones under `exports_dir()`.
+  Display fields `render_markdown_user` / `render_markdown_assistant`
+  default on.
 - **`config_io.py`** — `export_settings`/`write_settings_export` (credential-
   stripped JSON, 0600, atomic), `import_settings` (replaces settings from an
   export, keeps local credentials), `reset_settings` (factory defaults while

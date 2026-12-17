@@ -33,7 +33,10 @@ headless subprocess execution, recovery backups and replay.
   `[System] …` user messages), `get_messages_for_api` conversion per API
   style, compaction, prompt-cache key (`conversation_id`), and persistence
   through the resolved `conversations_dir()` (retention via
-  `prune_oldest_files`).
+  `prune_oldest_files`). `migrate_conversations(old_dir, new_dir)` moves
+  saved JSON files on a chat-history path change, renaming destination
+  collisions with `_1`, `_2`, … and reporting failed moves without
+  overwriting existing files.
 - **`system_prompt.py` / `tool_guidance.py`** — build Plan/Act prompts and
   shared tool rules (the same `TOOL_GUIDANCE` is sent to the MCP server's
   external agents; keep it FreeCAD-tool-aware).

@@ -36,7 +36,7 @@ Slot = QtCore.Slot
 QFont = QtGui.QFont
 QTextCursor = QtGui.QTextCursor
 
-from ..config import (LOGS_DIR, add_config_listener, compaction_threshold,
+from ..config import (add_config_listener, compaction_threshold,
                       get_config, prune_oldest_files, remove_config_listener,
                       save_current_config)
 from ..core.conversation import Conversation
@@ -86,6 +86,51 @@ def _keep_until_exit(thread):
 
 
 _STREAM_REFRESH_MS = 80
+_STREAM_COALESCE_S = 0.04
+
+
+def _emit_worker_stream_delta(worker, key, signal, text):
+    """Coalesce a stream delta briefly before crossing the Qt thread boundary.
+
+    Works on real _LLMWorker instances and the SimpleNamespace test doubles
+    used by the worker harness (which have no batching state, so they emit
+    immediately).
+    """
+    pending = getattr(worker, "_pending_stream", None)
+    if pending is None or key not in pending:
+        worker._emit(signal, text)
+        return
+    pending[key] += text
+    last = getattr(worker, "_last_stream_emit", {}).get(key)
+    now = time.monotonic()
+    if last is None or now - last >= _STREAM_COALESCE_S:
+        pending_text = pending.get(key, "")
+        if pending_text:
+            pending[key] = ""
+            worker._emit(signal, pending_text)
+        try:
+            worker._last_stream_emit[key] = now
+        except AttributeError:
+            pass
+
+
+def _flush_worker_stream_deltas(worker):
+    pending = getattr(worker, "_pending_stream", None)
+    if not pending:
+        return
+    for key, attr in (("token", "token_received"),
+                      ("thinking", "thinking_received")):
+        text = pending.get(key, "")
+        if not text:
+            continue
+        pending[key] = ""
+        signal = getattr(worker, attr, None)
+        if signal is not None:
+            worker._emit(signal, text)
+        try:
+            worker._last_stream_emit[key] = time.monotonic()
+        except AttributeError:
+            pass
 
 
 def _render_note(text):
@@ -187,6 +232,7 @@ def _begin_streaming_display(widget):
     widget._live_tool_calls = []
     widget._live_notes = []
     widget._in_thinking = False
+    widget._stream_render_key = None
     chat = getattr(widget, "chat_display", None)
     if chat is None:
         append = getattr(widget, "_append_html", None)
@@ -224,17 +270,40 @@ def _refresh_streaming_display(widget):
         return
     if _user_is_interacting(widget):
         return
+    calls = getattr(widget, "_live_tool_calls", [])
+    key = (
+        getattr(widget, "_streaming_text", ""),
+        getattr(widget, "_streaming_thinking", ""),
+        tuple((c.get("id"), c.get("started"), c.get("success"),
+               c.get("output")) for c in calls),
+        tuple(getattr(widget, "_live_notes", [])),
+    )
+    if key == getattr(widget, "_stream_render_key", None):
+        return
     doc = chat.document()
     block = doc.findBlockByNumber(
         getattr(widget, "_stream_start_block", 0))
     if not block.isValid():
         return
+    t0 = time.perf_counter()
     cursor = QTextCursor(doc)
     cursor.setPosition(block.position())
     cursor.movePosition(QTextCursor.End, QTextCursor.KeepAnchor)
     cursor.removeSelectedText()
     cursor.insertHtml(_render_live_turn(widget))
     _restore_scroll(widget, state)
+    widget._stream_render_key = key
+    # Adaptive cadence: a large Markdown response (tables, long code) can
+    # take tens of ms to lay out. Back off the refresh interval instead of
+    # queuing another full re-layout immediately after a slow one.
+    cost_ms = (time.perf_counter() - t0) * 1000.0
+    timer = getattr(widget, "_stream_timer", None)
+    if timer is not None:
+        try:
+            timer.setInterval(max(_STREAM_REFRESH_MS,
+                                  min(500, int(cost_ms * 4))))
+        except Exception:
+            pass
 
 
 def _schedule_stream_refresh(widget):
@@ -466,6 +535,11 @@ class _LLMWorker(QThread):
         self._tool_timeline = []  # timing data for summary visualization
         self._response_truncated = False  # response hit the output-token limit
         self._response_max_tokens = None  # the cap the client ran with (#103)
+        # Token/thinking deltas are coalesced briefly before crossing the
+        # thread boundary; a fast provider can emit hundreds of chunks a
+        # second and per-token queued signals flood the GUI event loop.
+        self._pending_stream = {"token": "", "thinking": ""}
+        self._last_stream_emit = {"token": None, "thinking": None}
 
     def detach(self):
         """The widget gave up on this run (Stop, then 2 s of silence).
@@ -505,6 +579,7 @@ class _LLMWorker(QThread):
             # way to tell us which. A turn that dies is a bug report
             # waiting to be written, so leave it something to quote.
             logger.exception("Chat turn failed: %s", e)
+            _flush_worker_stream_deltas(self)
             self._emit(self.error_occurred, str(e))
 
     def _apply_client(self, client):
@@ -607,13 +682,15 @@ class _LLMWorker(QThread):
                 break
             if event.type == "text_delta":
                 self._full_response += event.text
-                self._emit(self.token_received, event.text)
+                _emit_worker_stream_delta(self, "token", self.token_received, event.text)
             elif event.type == "thinking_delta":
                 thinking_parts.append(event.text)
                 self._thinking_text += event.text
-                self._emit(self.thinking_received, event.text)
+                _emit_worker_stream_delta(self, "thinking",
+                                             self.thinking_received, event.text)
             elif event.type == "done":
                 break
+        _flush_worker_stream_deltas(self)
         # A Plan reply is the turn that ends the run, so it never reaches
         # _tool_results; _final_reasoning is how it travels to the writer.
         self._final_reasoning = reasoning_to_persist(
@@ -645,12 +722,15 @@ class _LLMWorker(QThread):
                 if event.type == "text_delta":
                     text_parts.append(event.text)
                     self._full_response += event.text
-                    self._emit(self.token_received, event.text)
+                    _emit_worker_stream_delta(self, "token",
+                                                 self.token_received, event.text)
                 elif event.type == "thinking_delta":
                     thinking_parts.append(event.text)
                     self._thinking_text += event.text
-                    self._emit(self.thinking_received, event.text)
+                    _emit_worker_stream_delta(self, "thinking",
+                                                 self.thinking_received, event.text)
                 elif event.type == "tool_call_start":
+                    _flush_worker_stream_deltas(self)
                     if event.tool_call:
                         self._emit(self.tool_call_started, event.tool_call.name, event.tool_call.id)
                 elif event.type == "tool_call_end":
@@ -659,6 +739,7 @@ class _LLMWorker(QThread):
                 elif event.type == "done":
                     break
 
+            _flush_worker_stream_deltas(self)
             turn_text = "".join(text_parts)
             turn_thinking = "".join(thinking_parts)
 
@@ -675,6 +756,7 @@ class _LLMWorker(QThread):
                     self._preserve_reasoning)
             if outcome == "stopped":
                 self._full_response += "\n\n_⏹ Stopped by user._"
+                _flush_worker_stream_deltas(self)
                 self._emit(self.response_finished, self._full_response)
                 return
             if outcome == "truncated":
@@ -682,9 +764,11 @@ class _LLMWorker(QThread):
                 # from a half-formed payload, so the loop halts here instead of
                 # acting on them; the UI shows the truncation warning (#52).
                 self._response_truncated = True
+                _flush_worker_stream_deltas(self)
                 self._emit(self.response_finished, self._full_response)
                 return
             if outcome == "done":
+                _flush_worker_stream_deltas(self)
                 self._emit(self.response_finished, self._full_response)
                 return
 
@@ -832,6 +916,7 @@ class _LLMWorker(QThread):
                     "({} times) — possible doom loop._"
                 ).format(guard_stop.tool_name, guard_stop.repeat_count)
                 self._full_response += stop_msg
+                _flush_worker_stream_deltas(self)
                 self._emit(self.token_received, stop_msg)
                 self._emit(self.response_finished, self._full_response)
                 return
@@ -841,6 +926,7 @@ class _LLMWorker(QThread):
         # bubble; this chat-level note is an intentional, clearer second signal.
         if self.isInterruptionRequested():
             self._full_response += "\n\n_⏹ Stopped by user._"
+            _flush_worker_stream_deltas(self)
             self._emit(self.response_finished, self._full_response)
             return
 
@@ -848,6 +934,7 @@ class _LLMWorker(QThread):
         limit_msg = "\n\n[{}]".format(
             translate("ChatDockWidget", "Reached maximum tool call iterations"))
         self._full_response += limit_msg
+        _flush_worker_stream_deltas(self)
         self._emit(self.token_received, limit_msg)
         self._emit(self.response_finished, self._full_response)
 
@@ -2820,10 +2907,12 @@ class ChatDockWidget(QDockWidget):
         """Save the current session log as JSON for debugging."""
         import os
         from datetime import datetime
+        from ..config import session_logs_dir
 
-        os.makedirs(LOGS_DIR, exist_ok=True)
+        log_dir = session_logs_dir()
+        os.makedirs(log_dir, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filepath = os.path.join(LOGS_DIR, f"session_{timestamp}.json")
+        filepath = os.path.join(log_dir, f"session_{timestamp}.json")
 
         # Build the log from conversation messages
         log_data = {
@@ -2855,7 +2944,7 @@ class ChatDockWidget(QDockWidget):
 
             cfg = get_config()
             prune_oldest_files(
-                LOGS_DIR,
+                log_dir,
                 lambda n: n.startswith("session_") and n.endswith(".json"),
                 cfg.max_session_logs,
                 cfg.max_retention_age_days,
@@ -2875,10 +2964,12 @@ class ChatDockWidget(QDockWidget):
         """Auto-save tool trace after each tool-using response."""
         import os
         from datetime import datetime
+        from ..config import session_logs_dir
 
-        os.makedirs(LOGS_DIR, exist_ok=True)
+        log_dir = session_logs_dir()
+        os.makedirs(log_dir, exist_ok=True)
 
-        filepath = os.path.join(LOGS_DIR, "latest_session.json")
+        filepath = os.path.join(log_dir, "latest_session.json")
 
         log_data = {
             "timestamp": datetime.now().isoformat(),

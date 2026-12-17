@@ -19,8 +19,14 @@ slice of `config.json` and saves only the fields the user changed.
   signals `profileRenamed`, `profileDeleted`, `profileLabelsChanged`.
 - **`utility_page.py`** — global Utility models routing (context compaction,
   skill evaluation, tool optimisation, tool reranking) + Test Reranker.
-- **`behavior_page.py`** — Limits, Behavior, Saved Files (retention + chat
-  history storage path), System Prompt; viewport capture settings.
+- **`behavior_page.py`** — Limits, Behavior (incl. viewport capture),
+  Display (Render markdown: User message / Model response; both default on),
+  System Prompt.
+- **`storage_page.py`** — Path (chat history, export and session-log paths)
+  and Retention policy (conversation/session-log/backup keep counts and age
+  limit). Saving a changed chat-history path moves existing conversation
+  files (collision suffixes `_1`, `_2`, …) and reports moved/renamed/failed
+  counts.
 - **`tools_page.py`** — Tool Reranking, User Tools, Skills, Hooks, Editor;
   editor fallback via `closeHostRequested` / `host_can_close`.
 - **`mcp_page.py`** — `McpConnectionPage` (MCP Servers list + Built-in MCP
@@ -79,5 +85,9 @@ labels. `load`/`apply_to` operate on `AppConfig` (no config file access).
 - New settings fields go in the right page's `_show`/`_values` with a
   migration-safe config default; add tests for untouched-load clean,
   changed-field write, and cross-page save order if relevant.
+- Chat-history migration runs in `StoragePage.after_save` comparing the
+  loaded raw `chat_history_dir` against the saved one through
+  `conversations_dir_for` / `conversations_dir`; call
+  `core.conversation.migrate_conversations` (never overwrite collisions).
 - Keep the Settings screenshot tripwire (`test_settings_dialog_screenshots.py`)
   updated when widgets change, retaking per-tab screenshots.

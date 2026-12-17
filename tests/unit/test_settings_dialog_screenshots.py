@@ -54,8 +54,10 @@ WIKI_IMAGE = {
     "Model Parameters": ("settings-profile.png",),
     "Limits": ("settings-global.png",),
     "Behavior": ("settings-global.png",),
-    "Saved Files": ("settings-global.png",),
+    "Display": ("settings-global.png",),
     "System Prompt": ("settings-global.png",),
+    "Path": ("settings-storage.png",),
+    "Retention policy": ("settings-storage.png",),
     "Utility models": ("settings-global.png",),
     "Tool Reranking": ("settings-global.png",),
     "User Tools": ("settings-global.png",),
@@ -83,9 +85,13 @@ RECORDED = {
     "Limits": {
         # spins: 5 -- doom-loop repeat limit and execution timeout joined.
         "checkboxes": (), "combos": 0, "spins": 5, "fields": 0, "buttons": 0},
-    "Saved Files": {
-        # fields: 1 -- the Chat history storage path field.
-        "checkboxes": (), "combos": 0, "spins": 4, "fields": 1, "buttons": 0},
+    "Display": {
+        "checkboxes": ("User message", "Model response"),
+        "combos": 0, "spins": 0, "fields": 0, "buttons": 0},
+    "Path": {
+        "checkboxes": (), "combos": 0, "spins": 0, "fields": 3, "buttons": 0},
+    "Retention policy": {
+        "checkboxes": (), "combos": 0, "spins": 4, "fields": 0, "buttons": 0},
     "System Prompt": {
         "checkboxes": (), "combos": 0, "spins": 0, "fields": 0, "buttons": 1},
     "Behavior": {

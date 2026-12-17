@@ -24,7 +24,10 @@ search, optimisation, macro runner, reranker).
   `QtMainThreadToolExecutor`; `run_on_main(fn)` dispatches from a worker
   thread; `current_thread_interrupted()` supports cancellation.
 - **`drawing_tools.py`** — `export_drawing` creates a TechDraw page from
-  explicit `objects` (no implicit all-visible export; requires GUI).
+  explicit `objects` (no implicit all-visible export; requires GUI), waits
+  for asynchronous TechDraw HLR/auto-distribution to settle while pumping Qt
+  events, and fails rather than exporting an incomplete sheet. Relative
+  export filenames resolve under the configured Export path.
 - **`fem_tools.py`** — `run_fem_analysis` builds a solve in a headless child
   (CalculiX) using `core/fem.py`.
 - **`parameter_tools.py`** — read/edit VarSet and Spreadsheet parameters;

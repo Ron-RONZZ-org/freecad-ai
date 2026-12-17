@@ -17,7 +17,7 @@ except ImportError:
 import freecad_ai.config as config_mod  # noqa: E402
 import freecad_ai.ui.settings_dialog as sd  # noqa: E402
 from freecad_ai.ui.settings_pages import (  # noqa: E402
-    BehaviorPage, McpPage, ProviderPage, ToolsPage)
+    BehaviorPage, McpPage, ProviderPage, StoragePage, ToolsPage)
 from freecad_ai.ui.settings_pages.profile_page import ProfilePage  # noqa: E402
 from freecad_ai.ui.settings_pages.utility_page import UtilityPage  # noqa: E402
 from freecad_ai.ui.settings_pages.mcp_page import McpConnectionPage  # noqa: E402
@@ -52,7 +52,7 @@ def dialog(qapp, tmp_config_dir, calls):
 
 def test_it_holds_the_pages_in_order(dialog):
     assert [type(p) for p in dialog._pages()] == \
-        [ProfilePage, BehaviorPage, ToolsPage, UtilityPage,
+        [ProfilePage, BehaviorPage, StoragePage, ToolsPage, UtilityPage,
          McpConnectionPage, ConnectPage]
 
 

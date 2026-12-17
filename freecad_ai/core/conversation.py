@@ -15,6 +15,7 @@ The get_messages_for_api() method converts to provider-specific format.
 import json
 import os
 import secrets
+import shutil
 import time
 from dataclasses import dataclass, field
 
@@ -580,3 +581,47 @@ class Conversation:
         files.sort(key=lambda f: os.path.getmtime(
             os.path.join(directory, f)), reverse=True)
         return [f.replace(".json", "") for f in files]
+
+
+def _unique_conversation_destination(directory: str, filename: str) -> str:
+    """Return a non-colliding destination path: name.json, name_1.json, ..."""
+    stem, ext = os.path.splitext(filename)
+    candidate = os.path.join(directory, filename)
+    suffix = 1
+    while os.path.exists(candidate):
+        candidate = os.path.join(directory, f"{stem}_{suffix}{ext}")
+        suffix += 1
+    return candidate
+
+
+def migrate_conversations(old_dir: str, new_dir: str) -> dict:
+    """Move saved conversation JSON files from *old_dir* to *new_dir*.
+
+    Destination collisions are renamed ``_1``, ``_2``, ... rather than
+    overwritten. Returns a summary dict with ``moved`` (list of source
+    paths), ``renamed`` (list of (source, destination) pairs) and ``failed``
+    (list of (source, error) pairs). Missing source directory is a no-op.
+    """
+    result = {"moved": [], "renamed": [], "failed": []}
+    old_abs = os.path.abspath(old_dir) if old_dir else ""
+    new_abs = os.path.abspath(new_dir) if new_dir else ""
+    if not old_abs or not new_abs or old_abs == new_abs:
+        return result
+    if not os.path.isdir(old_abs):
+        return result
+    os.makedirs(new_abs, exist_ok=True)
+    names = sorted(
+        n for n in os.listdir(old_abs)
+        if n.endswith(".json") and os.path.isfile(os.path.join(old_abs, n)))
+    for name in names:
+        src = os.path.join(old_abs, name)
+        try:
+            plain_dest = os.path.join(new_abs, name)
+            dest = _unique_conversation_destination(new_abs, name)
+            shutil.move(src, dest)
+            result["moved"].append(src)
+            if dest != plain_dest:
+                result["renamed"].append((src, dest))
+        except OSError as exc:
+            result["failed"].append((src, str(exc)))
+    return result

@@ -1,10 +1,10 @@
-"""Edit → Preferences → FreeCAD AI: four pages, one per settings page (#101).
+"""Edit → Preferences → FreeCAD AI: five pages, one per settings page (#101).
 
 FreeCAD instantiates each class itself (InitGui.py registers them with
 Gui.addPreferencePage) and calls loadSettings() each time Preferences
 opens and saveSettings() on every OK and Apply, for every page, opened or
 not. Each page writes only the fields that differ from what it loaded, so
-an untouched OK leaves config.json byte-identical, and four pages saving in
+an untouched OK leaves config.json byte-identical, and five pages saving in
 turn never undo one another.
 
 Every class needs its own module-level name: FreeCAD keys Python pages by
@@ -114,6 +114,14 @@ class FreeCADAIBehaviorPrefs(_PrefsPageBase):
     def _make_page(self):
         from .settings_pages.behavior_page import BehaviorPage
         return BehaviorPage()
+
+
+class FreeCADAIStoragePrefs(_PrefsPageBase):
+    _TITLE = QT_TRANSLATE_NOOP("SettingsDialog", "Storage")
+
+    def _make_page(self):
+        from .settings_pages.storage_page import StoragePage
+        return StoragePage()
 
 
 class FreeCADAIToolsPrefs(_PrefsPageBase):

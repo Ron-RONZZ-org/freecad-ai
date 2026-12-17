@@ -124,79 +124,109 @@ class TestGuiUnavailable:
         assert "Do NOT" in result.error
 
 
+@pytest.fixture
+def gui(monkeypatch):
+    calls = []
+
+    def export_svg(page, path):
+        calls.append(("svg", page, path))
+        with open(path, "w") as f:
+            f.write('<svg id="DrawingContent"/>')
+
+    def export_pdf(page, path):
+        calls.append(("pdf", page, path))
+        with open(path, "wb") as f:
+            f.write(b"%PDF-1.7")
+
+    fake = SimpleNamespace(exportPageAsSvg=export_svg,
+                           exportPageAsPdf=export_pdf)
+    monkeypatch.setattr(dt, "_import_techdraw_gui", lambda: fake)
+    return calls
+
+@pytest.fixture
+def doc(monkeypatch):
+    created = []
+
+    class _View:
+        def __init__(self, name, project_type):
+            self.Name = f"ProjItem_{name}"
+            self.Label = name
+            self.Type = project_type
+            if project_type == "Front":
+                self.X, self.Y = _Qty(0), _Qty(0)
+            elif project_type == "Top":
+                self.X, self.Y = _Qty(0), _Qty(-25)
+            else:
+                self.X, self.Y = _Qty(-25), _Qty(0)
+
+        def getVisibleEdges(self):
+            return ["edge"]
+
+        def getVisibleVertexes(self):
+            return []
+
+    class _Qty:
+        def __init__(self, value):
+            self.Value = value
+
+        def __str__(self):
+            return f"{self.Value} mm"
+
+    class _Obj:
+        def __init__(self, type_id, name):
+            self.TypeId = type_id
+            self.Name = name
+            self.Label = name
+            self.Template = ""
+            self.Source = []
+            self.Views = []
+            self.EditableTexts = {"title": "Old", "drawing_number": "DN"}
+            self.ViewObject = SimpleNamespace(
+                show=lambda: None, update=lambda: None)
+
+        def addView(self, view):
+            self.Views.append(view)
+
+        def addProjection(self, name):
+            if name not in ("Front", "Top", "Right", "Iso",
+                            "FrontTopRight"):
+                raise ValueError(f"bad view {name}")
+            view = _View(name, name)
+            self.Views.append(view)
+            return view
+
+    class _Doc:
+        def __init__(self):
+            self.next_id = 1
+            self.box = _Obj("Part::Box", "Box")
+            self.box.Shape = object()
+            self.box.ViewObject = SimpleNamespace(Visibility=True)
+            self.Objects = [self.box]
+
+        def addObject(self, type_id, name):
+            obj = _Obj(type_id, f"{name}{self.next_id}")
+            self.next_id += 1
+            created.append(obj)
+            self.Objects.append(obj)
+            return obj
+
+        def getObject(self, name):
+            return next((o for o in self.Objects if o.Name == name), None)
+
+        def recompute(self):
+            pass
+
+    document = _Doc()
+    monkeypatch.setattr(dt, "_with_undo",
+                        lambda label, fn: fn(document))
+    monkeypatch.setattr(dt, "_show_and_update_page", lambda page: None)
+    monkeypatch.setattr(dt, "resolve_template_path",
+                        lambda template: "/fake/template.svg")
+    return document
+
+
+
 class TestHandler:
-    @pytest.fixture
-    def gui(self, monkeypatch):
-        calls = []
-
-        def export_svg(page, path):
-            calls.append(("svg", page, path))
-            with open(path, "w") as f:
-                f.write('<svg id="DrawingContent"/>')
-
-        def export_pdf(page, path):
-            calls.append(("pdf", page, path))
-            with open(path, "wb") as f:
-                f.write(b"%PDF-1.7")
-
-        fake = SimpleNamespace(exportPageAsSvg=export_svg,
-                               exportPageAsPdf=export_pdf)
-        monkeypatch.setattr(dt, "_import_techdraw_gui", lambda: fake)
-        return calls
-
-    @pytest.fixture
-    def doc(self, monkeypatch):
-        created = []
-
-        class _Obj:
-            def __init__(self, type_id, name):
-                self.TypeId = type_id
-                self.Name = name
-                self.Label = name
-                self.Template = ""
-                self.Source = []
-                self.Views = []
-                self.EditableTexts = {"title": "Old", "drawing_number": "DN"}
-                self.ViewObject = SimpleNamespace(
-                    show=lambda: None, update=lambda: None)
-
-            def addView(self, view):
-                self.Views.append(view)
-
-            def addProjection(self, name):
-                if name not in ("Front", "Top", "Right", "Iso"):
-                    raise ValueError(f"bad view {name}")
-                return name
-
-        class _Doc:
-            def __init__(self):
-                self.next_id = 1
-                self.box = _Obj("Part::Box", "Box")
-                self.box.Shape = object()
-                self.box.ViewObject = SimpleNamespace(Visibility=True)
-                self.Objects = [self.box]
-
-            def addObject(self, type_id, name):
-                obj = _Obj(type_id, f"{name}{self.next_id}")
-                self.next_id += 1
-                created.append(obj)
-                self.Objects.append(obj)
-                return obj
-
-            def getObject(self, name):
-                return next((o for o in self.Objects if o.Name == name), None)
-
-            def recompute(self):
-                pass
-
-        document = _Doc()
-        monkeypatch.setattr(dt, "_with_undo",
-                            lambda label, fn: fn(document))
-        monkeypatch.setattr(dt, "_show_and_update_page", lambda page: None)
-        monkeypatch.setattr(dt, "resolve_template_path",
-                            lambda template: "/fake/template.svg")
-        return document
-
     def test_exports_svg_with_native_objects(self, gui, doc, tmp_path):
         target = tmp_path / "sheet.svg"
         result = dt._handle_export_drawing(
@@ -272,3 +302,66 @@ class TestHandler:
         with pytest.raises(ValueError, match="Unknown projection view"):
             dt._handle_export_drawing(
                 "svg", "x.svg", objects=["Box"], views=["Bogus"])
+
+
+class TestExportPathResolution:
+    def test_relative_filename_uses_configured_export_dir(
+            self, gui, doc, tmp_path, tmp_config_dir, monkeypatch):
+        from freecad_ai.config import AppConfig
+        import freecad_ai.config as config_mod
+        out = tmp_path / "exports"
+        monkeypatch.setattr(config_mod, "_config",
+                            AppConfig(export_dir=str(out)))
+        target = "nested/sheet.svg"
+        result = dt._handle_export_drawing(
+            "svg", target, objects=["Box"])
+        assert result.success, result.error
+        expected = str(out / "nested" / "sheet.svg")
+        assert result.data["filename"] == expected
+        assert (out / "nested" / "sheet.svg").is_file()
+
+    def test_absolute_filename_stays_absolute(
+            self, gui, doc, tmp_path, tmp_config_dir, monkeypatch):
+        from freecad_ai.config import AppConfig
+        import freecad_ai.config as config_mod
+        monkeypatch.setattr(config_mod, "_config",
+                            AppConfig(export_dir=str(tmp_path / "exports")))
+        target = tmp_path / "explicit.svg"
+        result = dt._handle_export_drawing(
+            "svg", str(target), objects=["Box"])
+        assert result.success, result.error
+        assert result.data["filename"] == str(target)
+        assert target.is_file()
+
+
+class _QtyZero:
+    Value = 0.0
+
+    def __str__(self):
+        return "0.0 mm"
+
+
+class TestProjectionWait:
+    def test_times_out_with_actionable_error(self):
+        class _NeverReady:
+            Name = "ProjItem"
+            Label = "Top"
+            Type = "Top"
+            X = _QtyZero()
+            Y = _QtyZero()
+
+            def getVisibleEdges(self):
+                return []
+
+            def getVisibleVertexes(self):
+                return []
+
+            def getHiddenEdges(self):
+                return []
+
+            def getHiddenVertexes(self):
+                return []
+
+        group = SimpleNamespace(Views=[_NeverReady()])
+        with pytest.raises(RuntimeError, match="did not finish"):
+            dt._wait_for_projections(group, timeout=0.05)

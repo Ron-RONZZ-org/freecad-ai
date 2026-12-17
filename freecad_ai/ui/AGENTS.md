@@ -16,16 +16,20 @@ dialogs, icons, and the PySide2/PySide6 compatibility shim.
   toggle, footer buttons (New Chat, Load, History, Save Log), worker
   `QThread` (`_LLMWorker`) for streaming/tool loops, tool execution on the
   main thread, compaction worker, streaming display helpers.
-- **`message_view.py`** — pure HTML rendering helpers (`render_message`,
-  `render_code_block`, `render_tool_call`, `render_thinking_block`,
-  `render_tool_summary`, theme palettes) and `COPY_ICON_RESOURCE`.
+- **`message_view.py`** — Qt rich-text message renderers: Markdown prose
+  is rendered with `QTextDocument.setMarkdown(..., MarkdownDialectGitHub)`
+  (tables supported; raw HTML escaped; unsafe link schemes stripped), with
+  custom code blocks, thinking/tool cards and `render_tool_summary`; theme
+  palettes and `COPY_ICON_RESOURCE`. Markdown rendering per role honors
+  `render_markdown_user` / `render_markdown_assistant`.
 - **`settings_dialog.py`** — tabbed Settings frame (Global / Profile /
-  Connect / MCP), footer with Export / Import / Restore default / Save /
-  Cancel, profile veto check, size memory.
+  Storage / Connect / MCP), footer with Export / Import / Restore default /
+  Save / Cancel, profile veto check, size memory.
 - **`settings_pages/`** — shared `SettingsPage` pages (`ProfilePage`,
-  `UtilityPage`, `BehaviorPage`, `ToolsPage`, `McpConnectionPage`,
-  `ConnectPage`) and the `ProviderPage` wrapper for Preferences; `base.py`
-  defines the baseline/diff-only save contract.
+  `UtilityPage`, `BehaviorPage`, `StoragePage`, `ToolsPage`,
+  `McpConnectionPage`, `ConnectPage`) and `ProviderPage`/`StoragePage`
+  Preferences wrappers; `base.py` defines the baseline/diff-only save
+  contract.
 - **`profile_editor.py`** — per-profile connection form (provider, API key,
   base URL, model, vision, compact-above, thinking).
 - **`prefs_page.py`** — lazy FreeCAD Preferences page wrappers around the
@@ -42,7 +46,7 @@ dialogs, icons, and the PySide2/PySide6 compatibility shim.
   import PySide2/PySide6 directly.
 - **Settings pages:** `load()` records a baseline; `apply_to()` writes only
   changed fields (FreeCAD calls `saveSettings()` on every Preferences page).
-  The four Settings tabs and Preferences share the same page widgets — do
+  The five Settings tabs and Preferences share the same page widgets — do
   not duplicate fields. The ordered profile list is the fallback chain; the
   top entry is active/default; `ProfilePage` emits rename/delete/label
   signals so `UtilityPage` stays in sync.
@@ -54,8 +58,11 @@ dialogs, icons, and the PySide2/PySide6 compatibility shim.
 - **Streaming refresh must stay responsive:** throttle the timer (never
   restart it per token), don't call `setTextCursor` during refresh, skip
   refresh while the pointer/scrollbar is held or the view is scrolled up,
-  and keep earlier tool folds working during streaming. New Chat / Load are
-  disabled while a turn runs.
+  skip unchanged live-turn snapshots, back off the interval when a render is
+  slow, and keep earlier tool folds working during streaming. Token/thinking
+  deltas are coalesced briefly in the worker (`_emit_worker_stream_delta`)
+  before crossing Qt's queued-signal boundary. New Chat / Load are disabled
+  while a turn runs.
 - **Translations:** every user-facing string uses
   `translate("<Context>", "<literal>")` (contexts: `SettingsDialog`,
   `ChatDockWidget`, `MessageView`, etc.); no variables/conditionals inside

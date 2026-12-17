@@ -3834,6 +3834,17 @@ def _handle_export_model(
     if not objs:
         return ToolResult(success=False, output="", error="No objects to export")
 
+    import os
+    from ..config import resolve_export_path
+    target = resolve_export_path(filename)
+    parent = os.path.dirname(target)
+    if parent:
+        try:
+            os.makedirs(parent, exist_ok=True)
+        except OSError as e:
+            return ToolResult(success=False, output="",
+                              error=f"Export failed: {e}")
+    filename = target
     fmt = format.lower()
     try:
         if fmt == "stl":
@@ -3863,7 +3874,9 @@ EXPORT_MODEL = ToolDefinition(
     category="file",
     parameters=[
         ToolParam("format", "string", "Export format", enum=["stl", "step", "iges"]),
-        ToolParam("filename", "string", "Output file path"),
+        ToolParam("filename", "string",
+                  "Output file path (absolute paths are honored; relative or "
+                  "bare names resolve under the configured Export path)"),
         ToolParam("objects", "array", "Object names to export (all if omitted)", required=False,
                   items={"type": "string"}),
     ],

@@ -81,8 +81,31 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
                 result["pdf_size"] = os.path.getsize({str(pdf_path)!r})
                 result["svg_has_root"] = "<svg" in svg_text
                 result["pdf_has_header"] = pdf_bytes.startswith(b"%PDF")
+                # The projections must actually be laid out and visible:
+                # a blank sheet or a single misplaced view used to pass the
+                # old size-only check.
+                group = doc.getObject(svg.data["proj_group"])
+                views = []
+                for v in group.Views:
+                    x = v.X.Value if hasattr(v.X, "Value") else float(str(v.X).split()[0])
+                    y = v.Y.Value if hasattr(v.Y, "Value") else float(str(v.Y).split()[0])
+                    visible = 0
+                    for method_name in ("getVisibleEdges", "getVisibleVertexes"):
+                        method = getattr(v, method_name, None)
+                        if method is not None:
+                            try:
+                                visible += len(method())
+                            except Exception:
+                                pass
+                    views.append({{"type": str(v.Type), "x": x, "y": y,
+                                   "geometry": visible}})
+                result["views"] = views
+                result["svg_drawing_paths"] = svg_text.count("<path")
                 ok = (result["svg_size"] > 0 and result["pdf_size"] > 0
-                      and result["svg_has_root"] and result["pdf_has_header"])
+                      and result["svg_has_root"] and result["pdf_has_header"]
+                      and len(views) == 3
+                      and all(v["geometry"] > 0 for v in views)
+                      and result["svg_drawing_paths"] > 23)
             result["ok"] = ok
         except Exception:
             result["error"] = traceback.format_exc()
@@ -106,3 +129,9 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
     assert result.get("ok"), result
     assert result["svg_success"] and result["pdf_success"]
     assert result["svg_has_root"] and result["pdf_has_header"]
+    views = {v["type"]: v for v in result["views"]}
+    assert set(views) == {"Front", "Top", "Right"}
+    assert abs(views["Front"]["x"]) < 1e-6 and abs(views["Front"]["y"]) < 1e-6
+    assert views["Top"]["y"] < 0          # first-angle: top below front
+    assert views["Right"]["x"] < 0        # first-angle: right left of front
+    assert result["svg_drawing_paths"] > 23

@@ -1476,3 +1476,42 @@ class TestConversationsDir:
 
     def test_default_is_empty(self):
         assert AppConfig().chat_history_dir == ""
+
+
+class TestStoragePaths:
+    def test_new_defaults(self):
+        cfg = AppConfig()
+        assert cfg.export_dir == ""
+        assert cfg.session_log_dir == ""
+        assert cfg.render_markdown_user is True
+        assert cfg.render_markdown_assistant is True
+
+    def test_resolvers_default_and_override(self, tmp_config_dir):
+        import freecad_ai.config as c
+        cfg = AppConfig()
+        assert c.exports_dir(cfg) == c.EXPORTS_DIR
+        assert c.session_logs_dir(cfg) == c.LOGS_DIR
+        cfg = AppConfig(export_dir="~/exports", session_log_dir="/var/log/fcai")
+        assert c.exports_dir(cfg) == os.path.expanduser("~/exports")
+        assert c.session_logs_dir(cfg) == "/var/log/fcai"
+
+    def test_resolve_export_path_honors_absolute_and_joins_relative(
+            self, tmp_config_dir, tmp_path):
+        import freecad_ai.config as c
+        cfg = AppConfig(export_dir=str(tmp_path / "out"))
+        absolute = str(tmp_path / "elsewhere" / "sheet.pdf")
+        assert c.resolve_export_path(absolute, cfg) == os.path.abspath(absolute)
+        assert c.resolve_export_path("drawings/sheet.pdf", cfg) == \
+            os.path.abspath(os.path.join(str(tmp_path / "out"),
+                                         "drawings", "sheet.pdf"))
+
+    def test_new_fields_round_trip(self, tmp_config_dir):
+        cfg = AppConfig(export_dir="/data/e", session_log_dir="/data/l",
+                        render_markdown_user=False,
+                        render_markdown_assistant=False)
+        save_config(cfg)
+        fresh = load_config()
+        assert fresh.export_dir == "/data/e"
+        assert fresh.session_log_dir == "/data/l"
+        assert fresh.render_markdown_user is False
+        assert fresh.render_markdown_assistant is False

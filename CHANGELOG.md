@@ -9,12 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- **Chat history storage path and History button.** Settings → Global →
-  Saved Files has a *Chat history storage path* field (empty = the default
-  folder under the config directory; `~` and environment variables are
-  expanded). The chat footer gains a **History** button right of **Load**
-  that opens the resolved folder in the OS file manager. Existing
-  conversations are not moved when the path changes.
+- **Storage settings tab and chat history migration.** A new **Storage**
+  tab (after Profile, and a matching Preferences page) holds:
+  - **Path** — *Chat history storage path*, *Export path* (relative or bare
+    export filenames from `export_drawing` / `export_model` resolve there;
+    explicit absolute paths are honored unchanged) and *Session log path*
+    (manual Save Log and auto-saved `latest_session.json`);
+  - **Retention policy** — the conversation/session-log/backup keep counts
+    and the age limit formerly under Global → Saved Files.
+
+  Changing the chat history path moves existing conversation JSON files to
+  the new folder; colliding filenames are renamed `_1`, `_2`, … instead of
+  overwriting. Migration failures are reported and leave the source files in
+  place. The chat footer **History** button opens the resolved folder.
+
+- **Markdown renderer replaced with Qt's GitHub-dialect renderer.** Messages
+  (user and model responses) now use `QTextDocument.setMarkdown(..., GitHub)`
+  instead of the regex converter, so GFM pipe tables render properly alongside
+  headings, lists, links, code and emphasis. New *Global → Display → Render
+  markdown* checkboxes control user messages and model responses independently
+  (both default on; off shows escaped plain text with preserved line breaks).
+  Raw HTML in messages is escaped and non-http(s)/mailto links are removed.
 
 - **Export / Import / Restore default in the Settings dialog.** Three
   buttons sit left of Save and apply immediately. Export writes a JSON file
@@ -148,6 +163,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   dragging/scrolling or scrolled away from the live turn; folding or
   unfolding a tool result from an earlier message works immediately during
   streaming; and New Chat / Load are disabled while a turn is in flight.
+  Streaming deltas are additionally coalesced in the worker before crossing
+  the Qt thread boundary, unchanged refreshes are skipped, and the refresh
+  interval backs off when a large Markdown response takes long to lay out.
 - **Doom-loop guard stays armed across read-only `execute_code` calls.** A
   snippet that only prints succeeds like a mutating tool did, and its success
   reset the repeat history, so identical repeated snippets were never caught.
@@ -190,6 +208,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   cannot reach the provider leaves the capability unknown and keeps the
   old placeholder behaviour, rather than recording a false negative.
   Test Connection still performs the same probe for a manual check.
+
+- **TechDraw drawings no longer export blank or with a single misplaced
+  view.** `export_drawing` now waits (while pumping Qt events so the GUI
+  stays responsive) for TechDraw's asynchronous HLR projections and group
+  auto-distribution to finish before exporting, and fails with an actionable
+  error instead of writing an incomplete sheet. The real-GUI integration test
+  now checks that all requested views have geometry, are aligned, and that the
+  sheet actually contains projected paths.
 
 - **Several files attach in one drop, paste or file-picker selection.**
   The drop and paste handlers stopped at the first URL and the picker

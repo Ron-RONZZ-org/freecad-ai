@@ -309,6 +309,19 @@ USER_TOOLS_DIR = os.path.join(CONFIG_DIR, "tools")
 HOOKS_DIR = os.path.join(CONFIG_DIR, "hooks")
 LOGS_DIR = os.path.join(CONFIG_DIR, "logs")
 BACKUPS_DIR = os.path.join(CONFIG_DIR, "backups")
+EXPORTS_DIR = os.path.join(CONFIG_DIR, "exports")
+
+
+def _resolve_dir_override(raw: str, default: str) -> str:
+    raw = (raw or "").strip()
+    if not raw:
+        return default
+    return os.path.abspath(os.path.expanduser(os.path.expandvars(raw)))
+
+
+def conversations_dir_for(raw: str) -> str:
+    """Resolve a raw ``chat_history_dir`` value to an effective directory."""
+    return _resolve_dir_override(raw, CONVERSATIONS_DIR)
 
 
 def conversations_dir(cfg=None) -> str:
@@ -320,10 +333,38 @@ def conversations_dir(cfg=None) -> str:
     """
     if cfg is None:
         cfg = get_config()
-    raw = (getattr(cfg, "chat_history_dir", "") or "").strip()
-    if raw:
-        return os.path.abspath(os.path.expanduser(os.path.expandvars(raw)))
-    return CONVERSATIONS_DIR
+    return conversations_dir_for(getattr(cfg, "chat_history_dir", ""))
+
+
+def session_logs_dir(cfg=None) -> str:
+    """Directory session logs are written to (override or ``LOGS_DIR``)."""
+    if cfg is None:
+        cfg = get_config()
+    return _resolve_dir_override(
+        getattr(cfg, "session_log_dir", ""), LOGS_DIR)
+
+
+def exports_dir(cfg=None) -> str:
+    """Directory relative export filenames resolve against."""
+    if cfg is None:
+        cfg = get_config()
+    return _resolve_dir_override(
+        getattr(cfg, "export_dir", ""), EXPORTS_DIR)
+
+
+def resolve_export_path(filename: str, cfg=None) -> str:
+    """Resolve an export filename against the configured export path.
+
+    Explicit absolute paths (and ``~``/environment expansions that become
+    absolute) are honored unchanged; relative/bare filenames land under
+    :func:`exports_dir`.
+    """
+    expanded = os.path.expanduser(os.path.expandvars((filename or "").strip()))
+    if not expanded:
+        return expanded
+    if os.path.isabs(expanded):
+        return os.path.abspath(expanded)
+    return os.path.abspath(os.path.join(exports_dir(cfg), expanded))
 
 
 def prune_oldest_files(
@@ -792,9 +833,19 @@ class AppConfig:
     max_session_logs: int = 0
     max_retention_age_days: int = 0
     # Where saved chat conversations live. Empty = the default
-    # CONVERSATIONS_DIR under the config directory. Changing it does not
-    # move existing conversations.
+    # CONVERSATIONS_DIR under the config directory. Changing it through the
+    # settings moves existing conversations to the new directory.
     chat_history_dir: str = ""
+    # Export directory for relative/bare filenames from export tools.
+    # Empty = EXPORTS_DIR under the config directory. Explicit absolute paths
+    # passed to the tools are always honored unchanged.
+    export_dir: str = ""
+    # Session log directory (manual Save Log and auto-saved latest_session.json).
+    # Empty = LOGS_DIR under the config directory.
+    session_log_dir: str = ""
+    # Chat display: render Markdown in user and model messages (default on).
+    render_markdown_user: bool = True
+    render_markdown_assistant: bool = True
     # Pre-execution recovery snapshots kept in BACKUPS_DIR (#46). 0 = keep all;
     # each source document reuses one hash-tagged file (overwritten), so growth
     # is naturally bounded by the number of distinct documents ever edited.

@@ -642,3 +642,47 @@ class TestConfiguredHistoryDir:
         assert os.path.exists(os.path.join(custom, "custom-1.json"))
         assert "custom-1" in Conversation.list_saved()
         assert Conversation.load("custom-1").messages
+
+
+class TestChatHistoryMigration:
+    def test_moves_all_json_files(self, tmp_path):
+        from freecad_ai.core.conversation import migrate_conversations
+        old = tmp_path / "old"
+        new = tmp_path / "new"
+        old.mkdir()
+        (old / "a.json").write_text("{}")
+        (old / "b.json").write_text("{}")
+        (old / "notes.txt").write_text("keep")
+        result = migrate_conversations(str(old), str(new))
+        assert len(result["moved"]) == 2
+        assert (new / "a.json").is_file() and (new / "b.json").is_file()
+        assert (old / "notes.txt").is_file()
+        assert not (old / "a.json").exists()
+
+    def test_collisions_rename_to_underscore_suffixes(self, tmp_path):
+        from freecad_ai.core.conversation import migrate_conversations
+        old = tmp_path / "old"
+        new = tmp_path / "new"
+        old.mkdir(); new.mkdir()
+        (old / "a.json").write_text('{"from":"old"}')
+        (new / "a.json").write_text('{"from":"new"}')
+        (new / "a_1.json").write_text('{"from":"next"}')
+        result = migrate_conversations(str(old), str(new))
+        assert (new / "a_2.json").read_text() == '{"from":"old"}'
+        assert (new / "a.json").read_text() == '{"from":"new"}'
+        assert (new / "a_1.json").read_text() == '{"from":"next"}'
+        assert result["renamed"]
+
+    def test_missing_source_is_noop(self, tmp_path):
+        from freecad_ai.core.conversation import migrate_conversations
+        new = tmp_path / "new"
+        result = migrate_conversations(str(tmp_path / "missing"), str(new))
+        assert result == {"moved": [], "renamed": [], "failed": []}
+        assert not new.exists()
+
+    def test_same_directory_is_noop(self, tmp_path):
+        from freecad_ai.core.conversation import migrate_conversations
+        (tmp_path / "a.json").write_text("{}")
+        result = migrate_conversations(str(tmp_path), str(tmp_path))
+        assert result["moved"] == []
+        assert (tmp_path / "a.json").is_file()

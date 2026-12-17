@@ -1,4 +1,4 @@
-"""BehaviorPage: Limits, Behavior, System Prompt (#101)."""
+"""BehaviorPage: Limits, Behavior, Display, System Prompt (#101)."""
 
 import os
 
@@ -42,7 +42,7 @@ def _group_of(widget):
 
 def test_group_boxes_in_order(page):
     titles = [g.title() for g in page.findChildren(QtWidgets.QGroupBox)]
-    assert titles == ["Limits", "Behavior", "Saved Files", "System Prompt"]
+    assert titles == ["Limits", "Behavior", "Display", "System Prompt"]
 
 
 def test_the_limits_live_in_limits(page):
@@ -175,76 +175,31 @@ def test_max_output_tokens_tooltip_mentions_the_row(page):
     assert "determined by the model" not in tip
 
 
-# --- Saved files / retention (forum promise: the knobs were JSON-only) -----
+class TestDisplayMarkdown:
+    def test_display_group_holds_the_two_render_markdown_choices(self, page):
+        assert _group_of(page.render_markdown_user_check) == "Display"
+        assert _group_of(page.render_markdown_assistant_check) == "Display"
+        assert page.render_markdown_user_check.text() == "User message"
+        assert page.render_markdown_assistant_check.text() == "Model response"
 
-_RETENTION = {
-    "max_saved_conversations": "conversations_keep_spin",
-    "max_session_logs": "session_logs_keep_spin",
-    "max_backups": "backups_keep_spin",
-    "max_retention_age_days": "retention_days_spin",
-}
-
-
-def test_the_retention_settings_live_in_saved_files(page):
-    for attr in _RETENTION.values():
-        assert _group_of(getattr(page, attr)) == "Saved Files"
-
-
-def test_retention_shows_the_config(page):
-    cfg = AppConfig(max_saved_conversations=50, max_session_logs=20,
-                    max_backups=10, max_retention_age_days=90)
-    page.load(cfg)
-    for key, attr in _RETENTION.items():
-        assert getattr(page, attr).value() == getattr(cfg, key)
-
-
-def test_zero_reads_as_keep_all(page):
-    """0 disables the rule (config.prune_oldest_files); the box must say so."""
-    page.load(AppConfig())
-    for attr in _RETENTION.values():
-        spin = getattr(page, attr)
-        assert spin.value() == 0
-        assert spin.minimum() == 0
-        assert spin.specialValueText()  # shown instead of a bare "0"
-
-
-def test_retention_edits_write_only_what_changed(page):
-    page.load(AppConfig())
-    page.backups_keep_spin.setValue(5)
-    page.retention_days_spin.setValue(30)
-    target = AppConfig(max_saved_conversations=7)
-    page.apply_to(target)
-    assert target.max_backups == 5
-    assert target.max_retention_age_days == 30
-    assert target.max_saved_conversations == 7  # untouched
-    assert target.max_session_logs == 0
-
-
-def test_retention_ranges_hold_realistic_values(page):
-    page.load(AppConfig(max_saved_conversations=10000,
-                        max_retention_age_days=3650))
-    assert page.conversations_keep_spin.value() == 10000
-    assert page.retention_days_spin.value() == 3650
-
-
-class TestChatHistorySetting:
-    def test_chat_history_dir_round_trips(self, page):
-        cfg = AppConfig()
-        page.load(cfg)
-        page.chat_history_edit.setText("/data/chats")
-        target = AppConfig()
-        page.apply_to(target)
-        assert target.chat_history_dir == "/data/chats"
-
-    def test_untouched_load_is_clean_and_shows_nothing(self, page):
+    def test_both_default_on(self, page):
         page.load(AppConfig())
-        assert page.chat_history_edit.text() == ""
-        assert page.is_dirty() is False
+        assert page.render_markdown_user_check.isChecked()
+        assert page.render_markdown_assistant_check.isChecked()
 
-    def test_blank_value_clears_the_override(self, page):
-        cfg = AppConfig(chat_history_dir="/data/chats")
+    def test_values_round_trip_and_write_only_changes(self, page):
+        cfg = AppConfig(render_markdown_user=False,
+                        render_markdown_assistant=True)
         page.load(cfg)
-        page.chat_history_edit.setText("   ")
-        target = AppConfig(chat_history_dir="/data/chats")
+        assert not page.render_markdown_user_check.isChecked()
+        assert page.render_markdown_assistant_check.isChecked()
+        page.render_markdown_user_check.setChecked(True)
+        target = AppConfig(render_markdown_user=False,
+                           render_markdown_assistant=False)
         page.apply_to(target)
-        assert target.chat_history_dir == ""
+        assert target.render_markdown_user is True
+        assert target.render_markdown_assistant is False
+
+    def test_untouched_load_is_clean(self, page):
+        page.load(AppConfig())
+        assert page.is_dirty() is False

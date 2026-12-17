@@ -352,7 +352,8 @@ except Exception:
 try:
     from freecad_ai.ui import prefs_page as _pp
     for _cls in (_pp.FreeCADAIProviderPrefs, _pp.FreeCADAIBehaviorPrefs,
-                 _pp.FreeCADAIToolsPrefs, _pp.FreeCADAIMcpPrefs):
+                 _pp.FreeCADAIStoragePrefs, _pp.FreeCADAIToolsPrefs,
+                 _pp.FreeCADAIMcpPrefs):
         Gui.addPreferencePage(_cls, "FreeCAD AI")
 except Exception as _e:
     import FreeCAD as _App

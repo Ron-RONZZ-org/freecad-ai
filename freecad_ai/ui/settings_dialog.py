@@ -1,7 +1,7 @@
 """The workbench's Settings dialog (gear button, FreeCADAI_OpenSettings).
 
 A frame around the shared settings pages that Edit → Preferences → FreeCAD
-AI also shows (#101): four tabs (Global, Profile, Connect, MCP), one save,
+AI also shows (#101): five tabs (Global, Profile, Storage, Connect, MCP), one save,
 one notify, and the one thing only a dialog can do — vetoing OK on a
 profile that cannot work. The pages own every field; OK writes only what
 changed.
@@ -14,7 +14,7 @@ from ..config_io import (
     ConfigIOError, apply_settings, import_settings, reset_settings,
     write_settings_export)
 from .profile_editor import ProfileEditor
-from .settings_pages import BehaviorPage, ToolsPage
+from .settings_pages import BehaviorPage, StoragePage, ToolsPage
 from .settings_pages.profile_page import ProfilePage
 from .settings_pages.utility_page import UtilityPage
 from .settings_pages.mcp_page import McpConnectionPage
@@ -119,6 +119,12 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(
             _scroll(self.profile_page), translate("SettingsDialog", "Profile"))
 
+        # ── Storage: paths and retention policy ─────────────────────
+        self.storage_page = StoragePage()
+        self.tabs.addTab(
+            _scroll(self.storage_page),
+            translate("SettingsDialog", "Storage"))
+
         # ── Connect: external agent bridge ──────────────────────────
         self.connect_page = ConnectPage()
         self.tabs.addTab(
@@ -199,8 +205,9 @@ class SettingsDialog(QDialog):
         return max(widths) if widths else 0
 
     def _pages(self):
-        return (self.profile_page, self.behavior_page, self.tools_page,
-                self.utility_page, self.mcp_page, self.connect_page)
+        return (self.profile_page, self.behavior_page, self.storage_page,
+                self.tools_page, self.utility_page, self.mcp_page,
+                self.connect_page)
 
     def _load_from_config(self):
         cfg = get_config()
@@ -337,8 +344,9 @@ class SettingsDialog(QDialog):
         # Profile page last: its provider-switch reranker default applies
         # only while the live config is still at factory defaults, so an
         # explicit choice the Tools page just wrote wins.
-        for page in (self.behavior_page, self.tools_page, self.mcp_page,
-                     self.connect_page, self.utility_page, self.profile_page):
+        for page in (self.behavior_page, self.storage_page, self.tools_page,
+                     self.mcp_page, self.connect_page, self.utility_page,
+                     self.profile_page):
             page.apply_to(cfg)
         self._remember_size()
         save_current_config()

@@ -99,8 +99,8 @@ Restart FreeCAD. The **FreeCAD AI** workbench will appear in the workbench selec
 
 There are two ways to configure FreeCAD AI:
 
-- **Edit → Preferences → FreeCAD AI** has four pages (Provider, Behavior, Tools, MCP) showing the same settings as the workbench's Settings dialog (gear icon); both write `config.json` directly.
-- **Workbench Settings dialog** (gear icon in the chat panel) — four tabs: **Global** (global LLM settings, tools, skills, hooks, saved files, system prompt), **Profile** (ordered profile list + per-profile editor, Model Parameters and Test Connection), **Connect** (external-agent box) and **MCP** (MCP servers + built-in MCP server). Export / Import / Restore default buttons sit left of Save; Export strips credentials, Import keeps the local ones, and Restore default resets settings while keeping the LLM profiles and MCP connections.
+- **Edit → Preferences → FreeCAD AI** has five pages (Provider, Behavior, Storage, Tools, MCP) showing the same settings as the workbench's Settings dialog (gear icon); both write `config.json` directly.
+- **Workbench Settings dialog** (gear icon in the chat panel) — five tabs: **Global** (global LLM settings, Behavior, Display Markdown toggles, System Prompt, Utility models, tools/skills/hooks/editor), **Profile** (ordered profile list + per-profile editor, Model Parameters and Test Connection), **Storage** (chat history, export and session-log paths plus Retention policy), **Connect** (external-agent box) and **MCP** (MCP servers + built-in MCP server). Export / Import / Restore default buttons sit left of Save; Export strips credentials, Import keeps the local ones, and Restore default resets settings while keeping the LLM profiles and MCP connections.
 
 Both UIs edit the same file, `<FreeCADAI dir>/config.json`; FreeCAD's own parameter store (`user.cfg`) holds no FreeCAD AI settings.
 
@@ -282,7 +282,7 @@ Type a request like *"Create a box 50mm x 30mm x 20mm"*. The AI generates Python
 
 ### Recovering a crashed session
 
-FreeCAD AI writes a recovery snapshot of the active document before every code execution, to `<FreeCADAI dir>/backups/`. This includes a document that has **never been saved**: it is exactly the document a crash loses outright, so it is written out with `saveCopy` (the live document's `FileName` and `Label` are left alone). Restore one with the **Restore from Backup** command — it always opens a *copy*, never overwrites your document. Snapshots are bounded by `max_backups` / `max_retention_age_days` in Settings → Global → Saved Files.
+FreeCAD AI writes a recovery snapshot of the active document before every code execution, to `<FreeCADAI dir>/backups/`. This includes a document that has **never been saved**: it is exactly the document a crash loses outright, so it is written out with `saveCopy` (the live document's `FileName` and `Label` are left alone). Restore one with the **Restore from Backup** command — it always opens a *copy*, never overwrites your document. Snapshots are bounded by `max_backups` / `max_retention_age_days` in Settings → Storage → Retention policy.
 
 ### Act Mode
 
@@ -337,7 +337,7 @@ Tool calling is enabled by default. Disable it by setting `enable_tools: false` 
 | `edit_spreadsheet` | Change, add or remove spreadsheet cells by alias or address |
 | `delete_object` | Delete an object (a Body with its features); refuses while other objects still use it |
 | `export_model` | Export to STL, STEP, or IGES |
-| `export_drawing` | Native TechDraw A4/drawing sheet export to SVG or PDF (explicit objects; GUI only) |
+| `export_drawing` | Native TechDraw A4/drawing sheet export to SVG or PDF (explicit objects; GUI only; waits for projection layout) |
 | `execute_code` | Fallback: run arbitrary Python |
 | `undo` | Undo last N operations, or undo until a named transaction |
 | `redo` | Redo previously undone operations |
@@ -458,7 +458,11 @@ Thinking is displayed dimmed in the chat. Provider support varies — Anthropic 
 
 ### Session Resume
 
-Conversations are auto-saved after each LLM response. Click the **Load** button in the chat footer to resume a previous session from the last 20 saved conversations. **History** (right of Load) opens the folder where saved chats live; change it in Settings → Global → Saved Files → *Chat history storage path* (existing conversations are not moved).
+Conversations are auto-saved after each LLM response. Click the **Load** button in the chat footer to resume a previous session from the last 20 saved conversations. **History** (right of Load) opens the folder where saved chats live; change it in Settings → Storage → Path → *Chat history storage path*. Changing the path moves existing conversations to the new folder (destination collisions are renamed with `_1`, `_2`, … rather than overwritten).
+
+### Markdown and Tables
+
+Chat messages (user and model responses) are rendered with Qt's GitHub-flavored Markdown engine, including pipe tables, headings, lists, code blocks, links, bold/italic and strikethrough. Rendering for user messages and model responses can be toggled independently under Settings → Global → Display → **Render markdown**; both are on by default.
 
 ### File Attachments
 
