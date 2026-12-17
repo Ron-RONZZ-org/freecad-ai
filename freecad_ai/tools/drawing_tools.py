@@ -143,18 +143,12 @@ def _view_has_geometry(view) -> bool:
 
 
 def _projection_is_ready(view) -> bool:
-    if not _view_has_geometry(view):
-        return False
-    try:
-        if str(getattr(view, "Type", "")) == "Front":
-            return True
-        x = getattr(view, "X", None)
-        y = getattr(view, "Y", None)
-        x_val = x.Value if hasattr(x, "Value") else float(str(x).split()[0])
-        y_val = y.Value if hasattr(y, "Value") else float(str(y).split()[0])
-        return abs(x_val) > 1e-9 or abs(y_val) > 1e-9
-    except Exception:
-        return True
+    """True once HLR has produced geometry for this view.
+
+    Layout positions are assigned by our own planner, so readiness must not
+    depend on FreeCAD's auto-distribute moving the view away from (0, 0).
+    """
+    return _view_has_geometry(view)
 
 
 def _wait_for_projections(group, timeout: float = _PROJECTION_TIMEOUT_S):
@@ -216,31 +210,47 @@ def _wait_for_projections(group, timeout: float = _PROJECTION_TIMEOUT_S):
 
 
 def _add_views(doc, page, sources, views, projection, scale,
-               spacing=8.0):
-    """Create the DrawProjGroup and its projections, returning the group."""
+               spacing=8.0, positions=None):
+    """Create the DrawProjGroup and its projections, returning the group.
+
+    Layout positions are assigned explicitly (AutoDistribute is off) so the
+    sheet can use the wide free area above the title block; HLR projection
+    itself does not depend on the view position.
+    """
     group = doc.addObject("TechDraw::DrawProjGroup", "ProjGroup")
     group.Source = list(sources)
     if projection:
         group.ProjectionType = projection
     group.ScaleType = "Custom"
     group.Scale = float(scale)
-    group.AutoDistribute = True
-    # Tighter than FreeCAD's 15 mm default so multi-view sheets fit a
-    # standard scale inside the template's free drawing area.
+    group.AutoDistribute = False
     try:
         group.spacingX = float(spacing)
         group.spacingY = float(spacing)
     except Exception:
         pass
     page.addView(group)
+    created = []
     for view_name in views:
         try:
-            group.addProjection(view_name)
+            view = group.addProjection(view_name)
         except Exception as exc:
             raise ValueError(
                 f"Unknown projection view {view_name!r} for TechDraw "
                 f"DrawProjGroup: {exc}"
             ) from exc
+        created.append(view)
+    if positions:
+        for view in created:
+            view_type = str(getattr(view, "Type", ""))
+            center = positions.get(view_type)
+            if center is None:
+                continue
+            try:
+                view.X = float(center[0])
+                view.Y = float(center[1])
+            except Exception:
+                pass
     return group
 
 
@@ -348,67 +358,111 @@ def _projected_view_sizes(sources, view_names):
     return sizes
 
 
-def _estimate_layout_bbox(view_sizes, view_names, projection, scale, spacing):
-    """Approximate FreeCAD DrawProjGroup auto-distribute layout extents."""
+def _layout_view_centers(view_sizes, view_names, projection, spacing):
+    """Place view centres in group-local coordinates.
+
+    Front is the anchor at (0, 0); orthographic views keep standard
+    first/third-angle alignment (Right/Left beside Front, Top/Bottom above or
+    below). Isometric views are packed into the side of the existing block
+    that yields the most compact overall bounding box instead of being forced
+    into the tall 2x2 corner layout — that lets a four-view sheet use the
+    wide free area above the title block.
+    """
+    if not view_names:
+        return {}, None
+    if "Front" not in view_names:
+        x = 0.0
+        positions = {}
+        heights = []
+        for name in view_names:
+            w, h = view_sizes.get(name, (1.0, 1.0))
+            positions[name] = (x + w / 2.0, 0.0)
+            x += w + spacing
+            heights.append(h)
+        max_h = max(heights) if heights else 1.0
+        bbox = (0.0, -max_h / 2.0, max(0.0, x - spacing), max_h / 2.0)
+        return positions, bbox
     third = str(projection or "First angle").lower().startswith("third")
-    index_map = _VIEW_INDEX_THIRD if third else _VIEW_INDEX_FIRST
-    widths = [0.0] * 10
-    heights = [0.0] * 10
-    for name in view_names:
-        idx = index_map.get(name)
-        if idx is None:
+
+    def size(name):
+        return view_sizes.get(name, (1.0, 1.0))
+
+    positions = {"Front": (0.0, 0.0)}
+    fw, fh = size("Front")
+
+    side_left = "Left" if third else "Right"
+    side_right = "Right" if third else "Left"
+    if side_left in view_names:
+        w, _h = size(side_left)
+        positions[side_left] = (-(fw / 2.0 + spacing + w / 2.0), 0.0)
+    right_cursor = fw / 2.0
+    if side_right in view_names:
+        w, _h = size(side_right)
+        cx = right_cursor + spacing + w / 2.0
+        positions[side_right] = (cx, 0.0)
+        right_cursor = cx + w / 2.0
+    if "Rear" in view_names:
+        w, _h = size("Rear")
+        cx = right_cursor + spacing + w / 2.0
+        positions["Rear"] = (cx, 0.0)
+        right_cursor = cx + w / 2.0
+
+    above_name = "Top" if third else "Bottom"
+    below_name = "Bottom" if third else "Top"
+    if above_name in view_names:
+        _w, h = size(above_name)
+        positions[above_name] = (0.0, fh / 2.0 + spacing + h / 2.0)
+    if below_name in view_names:
+        _w, h = size(below_name)
+        positions[below_name] = (0.0, -(fh / 2.0 + spacing + h / 2.0))
+
+    placed = list(positions)
+    iso_names = [name for name in view_names if name not in positions]
+
+    def _bbox(names, pos_map):
+        xs = []
+        ys = []
+        for n in names:
+            w, h = size(n)
+            cx, cy = pos_map[n]
+            xs.extend((cx - w / 2.0, cx + w / 2.0))
+            ys.extend((cy - h / 2.0, cy + h / 2.0))
+        if not xs:
+            return None
+        return (min(xs), min(ys), max(xs), max(ys))
+
+    for name in iso_names:
+        w, h = size(name)
+        current = _bbox(placed, positions)
+        if current is None:
+            positions[name] = (0.0, 0.0)
+            placed.append(name)
             continue
-        w, h = view_sizes.get(name, (1.0, 1.0))
-        widths[idx] = max(widths[idx], w * scale)
-        heights[idx] = max(heights[idx], h * scale)
-    big_w_left = max(widths[0], widths[3], widths[7])
-    big_w_mid = max(widths[1], widths[4], widths[8])
-    big_w_right = max(widths[2], widths[5], widths[9])
-    big_w_far = widths[6]
-    big_h_top = max(heights[0], heights[1], heights[2])
-    big_h_mid = max(heights[3], heights[4], heights[5])
-    big_h_bot = max(heights[7], heights[8], heights[9])
-    positions = {}
-    if widths[4]:
-        positions[4] = (0.0, 0.0)
-    if widths[3] and widths[4]:
-        positions[3] = (-(0.5 * big_w_mid + spacing + 0.5 * big_w_left), 0.0)
-    if widths[5] and widths[4]:
-        positions[5] = (0.5 * big_w_mid + spacing + 0.5 * big_w_right, 0.0)
-    if widths[6]:
-        if widths[5] and widths[4]:
-            x = (0.5 * big_w_mid + spacing + big_w_right + spacing
-                 + 0.5 * big_w_far)
-        elif widths[4]:
-            x = 0.5 * big_w_mid + spacing + 0.5 * big_w_far
-        else:
-            x = 0.0
-        positions[6] = (x, 0.0)
-    if widths[1] and widths[4]:
-        positions[1] = (0.0, 0.5 * big_h_mid + spacing + 0.5 * big_h_top)
-    if widths[8] and widths[4]:
-        positions[8] = (0.0, -(0.5 * big_h_mid + spacing + 0.5 * big_h_bot))
-    if widths[0]:
-        positions[0] = (-(0.5 * big_w_mid + spacing + 0.5 * big_w_left),
-                        0.5 * big_h_mid + spacing + 0.5 * big_h_top)
-    if widths[2]:
-        positions[2] = (0.5 * big_w_mid + spacing + 0.5 * big_w_right,
-                        0.5 * big_h_mid + spacing + 0.5 * big_h_top)
-    if widths[7]:
-        positions[7] = (-(0.5 * big_w_mid + spacing + 0.5 * big_w_left),
-                        -(0.5 * big_h_mid + spacing + 0.5 * big_h_bot))
-    if widths[9]:
-        positions[9] = (0.5 * big_w_mid + spacing + 0.5 * big_w_right,
-                        -(0.5 * big_h_mid + spacing + 0.5 * big_h_bot))
-    xs = []
-    ys = []
-    for idx in positions:
-        px, py = positions[idx]
-        xs.extend((px - widths[idx] / 2.0, px + widths[idx] / 2.0))
-        ys.extend((py - heights[idx] / 2.0, py + heights[idx] / 2.0))
-    if not xs or not ys:
-        return None
-    return (min(xs), min(ys), max(xs), max(ys))
+        minx, miny, maxx, maxy = current
+        candidates = [
+            (maxx + spacing + w / 2.0, 0.0),
+            (minx - spacing - w / 2.0, 0.0),
+            (0.0, maxy + spacing + h / 2.0),
+            (0.0, miny - spacing - h / 2.0),
+            (maxx + spacing + w / 2.0, (miny + maxy) / 2.0),
+            (minx - spacing - w / 2.0, (miny + maxy) / 2.0),
+        ]
+        best_pos = None
+        best_key = None
+        for cx, cy in candidates:
+            trial = dict(positions)
+            trial[name] = (cx, cy)
+            bb = _bbox(placed + [name], trial)
+            if bb is None:
+                continue
+            area = (bb[2] - bb[0]) * (bb[3] - bb[1])
+            key = (area, abs(cx) + abs(cy))
+            if best_key is None or key < best_key:
+                best_key = key
+                best_pos = (cx, cy)
+        positions[name] = best_pos or (0.0, 0.0)
+        placed.append(name)
+    return positions, _bbox(list(positions), positions)
 
 
 def _scale_candidates(requested_scale):
@@ -423,12 +477,13 @@ def _scale_candidates(requested_scale):
 
 def _plan_projection_layout(page, sources, view_names, projection,
                             requested_scale, padding=1.0):
-    """Choose (scale, spacing, free area) before HLR runs.
+    """Choose (scale, spacing, area, positions) before HLR runs.
 
-    Estimates projected view sizes from sampled source edges, then tries
-    standard scales and spacing values against the template's free areas
-    (above / left of the title block). Returns the best plan so the group is
-    created at its final scale and HLR only runs once.
+    Estimates projected view sizes from sampled source edges, lays them out
+    with standard orthographic alignment and compact isometric placement, then
+    tries standard scales and spacing values against the template's free
+    areas (above / left of the title block). The group is created at its final
+    scale with these positions, so HLR only runs once.
     """
     view_sizes = _projected_view_sizes(sources, view_names)
     frame, title = _template_layout_rects(page)
@@ -436,8 +491,10 @@ def _plan_projection_layout(page, sources, view_names, projection,
     best = None
     for spacing in (8.0, 5.0, 3.0):
         for scale in _scale_candidates(requested_scale):
-            bbox = _estimate_layout_bbox(
-                view_sizes, view_names, projection, scale, spacing)
+            scaled = {name: (w * scale, h * scale)
+                      for name, (w, h) in view_sizes.items()}
+            positions, bbox = _layout_view_centers(
+                scaled, view_names, projection, spacing)
             if bbox is None:
                 continue
             width = bbox[2] - bbox[0]
@@ -448,17 +505,16 @@ def _plan_projection_layout(page, sources, view_names, projection,
                 if width > usable_w or height > usable_h:
                     continue
                 key = (scale, spacing, area[2] * area[3])
-                if best is None or key > (best[0], best[1], best[2][2] * best[2][3]):
-                    best = (scale, spacing, area)
+                if best is None or key > (best[0], best[1],
+                                          best[2][2] * best[2][3]):
+                    best = (scale, spacing, area, positions)
                 break
-            if best is not None and best[0] == scale:
-                # keep looking at other spacings/areas for a better key
-                pass
     if best is None:
-        # Fallback: smallest standard scale in the largest free area.
-        bbox = _estimate_layout_bbox(
-            view_sizes, view_names, projection, 0.001, 3.0)
-        return 0.001, 3.0, (areas[0] if areas else frame)
+        scaled = {name: (w * 0.001, h * 0.001)
+                  for name, (w, h) in view_sizes.items()}
+        positions, _ = _layout_view_centers(
+            scaled, view_names, projection, 3.0)
+        return 0.001, 3.0, (areas[0] if areas else frame), positions
     return best
 
 
@@ -855,13 +911,14 @@ def _handle_export_drawing(
             _apply_title_block(tmpl, title_block)
             page.Template = tmpl
 
-            layout_scale, spacing, area = _plan_projection_layout(
+            layout_scale, spacing, area, positions = _plan_projection_layout(
                 page, sources, view_names, projection, scale)
             if abs(layout_scale - scale) > 1e-9:
                 report_progress(
                     f"Fitting drawing to page at {_format_scale_text(layout_scale)}...")
             group = _add_views(doc, page, sources, view_names, projection,
-                               layout_scale, spacing=spacing)
+                               layout_scale, spacing=spacing,
+                               positions=positions)
             _set_export_marker(page, key, group)
             report_progress(
                 f"Starting TechDraw projection ({len(sources)} object(s), "

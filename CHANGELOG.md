@@ -216,8 +216,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   actionable error instead of writing an incomplete sheet. It estimates the
   projected layout from sampled source edges **before** HLR, picks a standard
   scale (1:2, 1:5, …) and spacing that fit the template's free drawing area
-  (excluding the title block and its labels), centres the views there, and
-  updates the template Scale field. `export_drawing` also accepts `formats`
+  (excluding the title block and its labels), places isometric views beside
+  the orthographic block when that uses the wide area above the title block
+  better, centres the views there, and updates the template Scale field. `export_drawing` also accepts `formats`
   (e.g. `["pdf", "svg"]`) to write multiple formats from one projection pass,
   and reuses an existing compatible generated page/group without recomputing
   projections. While waiting, the live tool card shows a progress line (views

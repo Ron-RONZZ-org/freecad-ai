@@ -450,7 +450,7 @@ class TestPageLayoutMath:
                                    Template="")
         page = SimpleNamespace(Template=template, PageWidth="297.0 mm",
                                PageHeight="210.0 mm")
-        scale, spacing, area = dt._plan_projection_layout(
+        scale, spacing, area, positions = dt._plan_projection_layout(
             page, [], ["Front", "Top", "Right", "FrontTopRight"],
             "First angle", 1.0)
         assert scale in (0.5, 0.2)
@@ -458,6 +458,24 @@ class TestPageLayoutMath:
         assert area in [(20.0, 66.0, 267.0, 134.0),
                         (20.0, 10.0, 87.0, 190.0),
                         (10.0, 10.0, 277.0, 190.0)]
+        assert "FrontTopRight" in positions
+
+
+
+    def test_layout_places_isometric_beside_front_to_use_wide_area(self):
+        sizes = {
+            "Front": (83.0, 155.0), "Top": (83.0, 80.0),
+            "Right": (80.0, 155.0), "FrontTopRight": (79.0, 166.0),
+        }
+        positions, bbox = dt._layout_view_centers(
+            sizes, ["Front", "Top", "Right", "FrontTopRight"],
+            "First angle", spacing=8.0)
+        assert positions["Front"] == (0.0, 0.0)
+        assert positions["Right"][0] < 0 and positions["Top"][1] < 0
+        assert positions["FrontTopRight"][0] > 0
+        assert positions["FrontTopRight"][1] > positions["Top"][1]
+        assert (bbox[2] - bbox[0]) >= (bbox[3] - bbox[1]) * 0.9
+        assert positions["Top"][0] == 0.0
 
 
 class TestExportPathResolution:
