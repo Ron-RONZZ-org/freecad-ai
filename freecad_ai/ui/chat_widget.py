@@ -1636,6 +1636,14 @@ class ChatDockWidget(QDockWidget):
         footer.addWidget(load_chat_btn)
         self._load_chat_btn = load_chat_btn
 
+        history_btn = QPushButton(translate("ChatDockWidget", "History"))
+        history_btn.setMaximumWidth(80)
+        history_btn.setToolTip(translate(
+            "ChatDockWidget", "Open the chat history folder"))
+        history_btn.clicked.connect(self._open_history_folder)
+        footer.addWidget(history_btn)
+        self._history_btn = history_btn
+
         save_log_btn = QPushButton(translate("ChatDockWidget", "Save Log"))
         save_log_btn.setMaximumWidth(80)
         save_log_btn.setToolTip(translate("ChatDockWidget", "Save session log for debugging"))
@@ -1649,6 +1657,7 @@ class ChatDockWidget(QDockWidget):
             settings_btn,
             new_chat_btn,
             load_chat_btn,
+            history_btn,
             save_log_btn,
         ]
 
@@ -2458,6 +2467,27 @@ class ChatDockWidget(QDockWidget):
         self._refresh_input_history()
         self.chat_display.clear()
         self._update_token_count()
+
+    def _open_history_folder(self):
+        """Open the directory saved conversations live in."""
+        import os
+        from ..config import conversations_dir
+        directory = conversations_dir()
+        try:
+            os.makedirs(directory, exist_ok=True)
+        except OSError as exc:
+            self._append_html(render_message(
+                "system",
+                translate("ChatDockWidget",
+                          "Cannot create chat history folder: {}").format(exc)))
+            return
+        if not QtGui.QDesktopServices.openUrl(
+                QtCore.QUrl.fromLocalFile(directory)):
+            QtWidgets.QMessageBox.warning(
+                self, translate("ChatDockWidget", "Chat history folder"),
+                translate("ChatDockWidget",
+                          "Could not open the chat history folder: {}")
+                .format(directory))
 
     def _load_chat(self):
         """Show a dialog to load a previous chat session."""

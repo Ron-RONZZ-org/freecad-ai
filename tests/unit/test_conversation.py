@@ -303,9 +303,9 @@ class TestClear:
 
 class TestPersistence:
     def test_save_and_load(self, tmp_config_dir, monkeypatch):
-        import freecad_ai.core.conversation as conv_mod
+        import freecad_ai.config as config_mod
         conv_dir = os.path.join(str(tmp_config_dir), "conversations")
-        monkeypatch.setattr(conv_mod, "CONVERSATIONS_DIR", conv_dir)
+        monkeypatch.setattr(config_mod, "CONVERSATIONS_DIR", conv_dir)
 
         c = Conversation(conversation_id="test-conv-1", model="test-model")
         c.add_user_message("Hello")
@@ -318,9 +318,9 @@ class TestPersistence:
         assert len(loaded.messages) == 2
 
     def test_list_saved(self, tmp_config_dir, monkeypatch):
-        import freecad_ai.core.conversation as conv_mod
+        import freecad_ai.config as config_mod
         conv_dir = os.path.join(str(tmp_config_dir), "conversations")
-        monkeypatch.setattr(conv_mod, "CONVERSATIONS_DIR", conv_dir)
+        monkeypatch.setattr(config_mod, "CONVERSATIONS_DIR", conv_dir)
 
         c1 = Conversation(conversation_id="conv-a")
         c1.add_user_message("A")
@@ -335,17 +335,19 @@ class TestPersistence:
         assert "conv-b" in saved
 
     def test_list_saved_empty_dir(self, tmp_config_dir, monkeypatch):
-        import freecad_ai.core.conversation as conv_mod
-        monkeypatch.setattr(conv_mod, "CONVERSATIONS_DIR", "/nonexistent/path")
+        import freecad_ai.config as config_mod
+        missing = os.path.join(str(tmp_config_dir), "does-not-exist")
+        monkeypatch.setattr(config_mod, "CONVERSATIONS_DIR", missing)
+        config_mod._config = config_mod.AppConfig()
         assert Conversation.list_saved() == []
 
 
 class TestRetention:
     def test_save_prunes_oldest_when_cap_exceeded(self, tmp_config_dir, monkeypatch):
         import freecad_ai.config as config_mod
-        import freecad_ai.core.conversation as conv_mod
+        import freecad_ai.config as config_mod
         conv_dir = os.path.join(str(tmp_config_dir), "conversations")
-        monkeypatch.setattr(conv_mod, "CONVERSATIONS_DIR", conv_dir)
+        monkeypatch.setattr(config_mod, "CONVERSATIONS_DIR", conv_dir)
 
         # Inject a config with a small cap so pruning is testable in <10 saves.
         from freecad_ai.config import AppConfig
@@ -372,9 +374,9 @@ class TestRetention:
 
     def test_save_below_cap_keeps_everything(self, tmp_config_dir, monkeypatch):
         import freecad_ai.config as config_mod
-        import freecad_ai.core.conversation as conv_mod
+        import freecad_ai.config as config_mod
         conv_dir = os.path.join(str(tmp_config_dir), "conversations")
-        monkeypatch.setattr(conv_mod, "CONVERSATIONS_DIR", conv_dir)
+        monkeypatch.setattr(config_mod, "CONVERSATIONS_DIR", conv_dir)
 
         from freecad_ai.config import AppConfig
         config_mod._config = AppConfig(max_saved_conversations=100)
@@ -391,9 +393,9 @@ class TestRetention:
         for users who never opt into retention.
         """
         import freecad_ai.config as config_mod
-        import freecad_ai.core.conversation as conv_mod
+        import freecad_ai.config as config_mod
         conv_dir = os.path.join(str(tmp_config_dir), "conversations")
-        monkeypatch.setattr(conv_mod, "CONVERSATIONS_DIR", conv_dir)
+        monkeypatch.setattr(config_mod, "CONVERSATIONS_DIR", conv_dir)
 
         from freecad_ai.config import AppConfig
         cfg = AppConfig()
@@ -416,9 +418,9 @@ class TestRetention:
 
     def test_save_prunes_by_age(self, tmp_config_dir, monkeypatch):
         import freecad_ai.config as config_mod
-        import freecad_ai.core.conversation as conv_mod
+        import freecad_ai.config as config_mod
         conv_dir = os.path.join(str(tmp_config_dir), "conversations")
-        monkeypatch.setattr(conv_mod, "CONVERSATIONS_DIR", conv_dir)
+        monkeypatch.setattr(config_mod, "CONVERSATIONS_DIR", conv_dir)
 
         from freecad_ai.config import AppConfig
         config_mod._config = AppConfig(
@@ -625,3 +627,18 @@ class TestStripImagesForNonVisionModels:
         )
         text = " ".join(b.get("text", "") for b in msgs[0]["content"])
         assert "a red cube" in text
+
+
+class TestConfiguredHistoryDir:
+    def test_save_and_list_follow_chat_history_dir(self, tmp_config_dir,
+                                                    monkeypatch):
+        from freecad_ai.config import AppConfig
+        import freecad_ai.config as config_mod
+        custom = os.path.join(str(tmp_config_dir), "custom-chats")
+        config_mod._config = AppConfig(chat_history_dir=custom)
+        c = Conversation(conversation_id="custom-1")
+        c.add_user_message("hi")
+        c.save()
+        assert os.path.exists(os.path.join(custom, "custom-1.json"))
+        assert "custom-1" in Conversation.list_saved()
+        assert Conversation.load("custom-1").messages

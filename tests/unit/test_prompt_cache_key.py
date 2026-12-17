@@ -117,7 +117,7 @@ class TestTheKeyIsTheConversation:
         """The prefix survives a reload (test_prompt_cache_prefix), so the
         routing hint that finds it has to survive one too."""
         monkeypatch.setattr(
-            "freecad_ai.core.conversation.CONVERSATIONS_DIR", str(tmp_path))
+            "freecad_ai.config.CONVERSATIONS_DIR", str(tmp_path))
         conv = Conversation()
         conv.add_user_message("make a box")
         conv.save()

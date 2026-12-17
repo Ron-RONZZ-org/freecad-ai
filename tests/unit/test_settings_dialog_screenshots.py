@@ -84,7 +84,8 @@ RECORDED = {
         # spins: 5 -- doom-loop repeat limit and execution timeout joined.
         "checkboxes": (), "combos": 0, "spins": 5, "fields": 0, "buttons": 0},
     "Saved Files": {
-        "checkboxes": (), "combos": 0, "spins": 4, "fields": 0, "buttons": 0},
+        # fields: 1 -- the Chat history storage path field.
+        "checkboxes": (), "combos": 0, "spins": 4, "fields": 1, "buttons": 0},
     "System Prompt": {
         "checkboxes": (), "combos": 0, "spins": 0, "fields": 0, "buttons": 1},
     "Behavior": {

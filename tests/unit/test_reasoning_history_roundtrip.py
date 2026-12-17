@@ -166,7 +166,7 @@ class TestBytesAlreadySentNeverChange:
 
     def test_it_survives_a_session_round_trip(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
-            "freecad_ai.core.conversation.CONVERSATIONS_DIR", str(tmp_path))
+            "freecad_ai.config.CONVERSATIONS_DIR", str(tmp_path))
         conv = Conversation()
         conv.add_user_message("add a pocket")
         _store(conv, reasoning_to_persist(THINKING, False, True))

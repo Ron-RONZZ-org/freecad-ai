@@ -225,3 +225,26 @@ def test_retention_ranges_hold_realistic_values(page):
                         max_retention_age_days=3650))
     assert page.conversations_keep_spin.value() == 10000
     assert page.retention_days_spin.value() == 3650
+
+
+class TestChatHistorySetting:
+    def test_chat_history_dir_round_trips(self, page):
+        cfg = AppConfig()
+        page.load(cfg)
+        page.chat_history_edit.setText("/data/chats")
+        target = AppConfig()
+        page.apply_to(target)
+        assert target.chat_history_dir == "/data/chats"
+
+    def test_untouched_load_is_clean_and_shows_nothing(self, page):
+        page.load(AppConfig())
+        assert page.chat_history_edit.text() == ""
+        assert page.is_dirty() is False
+
+    def test_blank_value_clears_the_override(self, page):
+        cfg = AppConfig(chat_history_dir="/data/chats")
+        page.load(cfg)
+        page.chat_history_edit.setText("   ")
+        target = AppConfig(chat_history_dir="/data/chats")
+        page.apply_to(target)
+        assert target.chat_history_dir == ""

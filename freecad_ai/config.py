@@ -311,6 +311,21 @@ LOGS_DIR = os.path.join(CONFIG_DIR, "logs")
 BACKUPS_DIR = os.path.join(CONFIG_DIR, "backups")
 
 
+def conversations_dir(cfg=None) -> str:
+    """Directory saved chats live in.
+
+    ``chat_history_dir`` in the config overrides the default
+    ``CONVERSATIONS_DIR``; empty means the default. ``~`` and environment
+    variables are expanded, and the result is made absolute.
+    """
+    if cfg is None:
+        cfg = get_config()
+    raw = (getattr(cfg, "chat_history_dir", "") or "").strip()
+    if raw:
+        return os.path.abspath(os.path.expanduser(os.path.expandvars(raw)))
+    return CONVERSATIONS_DIR
+
+
 def prune_oldest_files(
     directory: str,
     pattern_fn,
@@ -776,6 +791,10 @@ class AppConfig:
     max_saved_conversations: int = 0
     max_session_logs: int = 0
     max_retention_age_days: int = 0
+    # Where saved chat conversations live. Empty = the default
+    # CONVERSATIONS_DIR under the config directory. Changing it does not
+    # move existing conversations.
+    chat_history_dir: str = ""
     # Pre-execution recovery snapshots kept in BACKUPS_DIR (#46). 0 = keep all;
     # each source document reuses one hash-tagged file (overwritten), so growth
     # is naturally bounded by the number of distinct documents ever edited.
@@ -973,6 +992,14 @@ def _ensure_dirs():
         os.makedirs(d, exist_ok=True)
 
 
+def _ensure_conversations_dir(cfg=None):
+    """Create the (possibly configured) chat history directory, best effort."""
+    try:
+        os.makedirs(conversations_dir(cfg), exist_ok=True)
+    except OSError as e:
+        logger.warning("Could not create chat history directory: %s", e)
+
+
 def load_config() -> AppConfig:
     """Load configuration from disk. Returns defaults if file doesn't exist.
 
@@ -1010,6 +1037,7 @@ def load_config() -> AppConfig:
                 save_config(cfg)
             except OSError as e:
                 logger.warning("Could not save seeded agent recipes: %s", e)
+    _ensure_conversations_dir(cfg)
     return cfg
 
 
@@ -1025,6 +1053,7 @@ def save_config(config: AppConfig):
     previous one stays exactly as it was.
     """
     _ensure_dirs()
+    _ensure_conversations_dir(config)
     data = config.to_dict()
     tmp = CONFIG_FILE + ".tmp"
     try:

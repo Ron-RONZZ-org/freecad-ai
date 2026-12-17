@@ -44,10 +44,6 @@ def tmp_config_dir(tmp_path, monkeypatch):
     for name, sub in (("USER_TOOLS_DIR", "tools"), ("HOOKS_DIR", "hooks"),
                       ("BACKUPS_DIR", "backups")):
         monkeypatch.setattr(config_mod, name, str(tmp_path / sub))
-    # conversation.py binds its own copy of the path at import time.
-    import freecad_ai.core.conversation as conversation_mod
-    monkeypatch.setattr(conversation_mod, "CONVERSATIONS_DIR", str(conv_dir))
-
     return tmp_path
 
 

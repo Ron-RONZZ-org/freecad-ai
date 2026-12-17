@@ -316,7 +316,7 @@ class TestAttachingTheSnapshot:
         """A reloaded session must re-render byte-identically or the first
         request after the reload throws the cache away."""
         monkeypatch.setattr(
-            "freecad_ai.core.conversation.CONVERSATIONS_DIR", str(tmp_path))
+            "freecad_ai.config.CONVERSATIONS_DIR", str(tmp_path))
         conv = Conversation()
         conv.add_user_message("make a box")
         conv.attach_document_context("## D\nBody")

@@ -1448,3 +1448,31 @@ class TestProfileCapabilities:
         c.profiles = {"a": ProviderConfig(name="ollama", vision_override=True)}
         c.active_profile = "a"
         assert c.supports_vision is True
+
+
+class TestConversationsDir:
+    """The chat history storage path override."""
+
+    def test_empty_uses_the_default(self, tmp_config_dir):
+        import freecad_ai.config as c
+        c_cfg = AppConfig()
+        assert c.conversations_dir(c_cfg) == c.CONVERSATIONS_DIR
+
+    def test_configured_path_overrides(self, tmp_config_dir):
+        import freecad_ai.config as c
+        cfg = AppConfig(chat_history_dir="/tmp/some-chats")
+        assert c.conversations_dir(cfg) == "/tmp/some-chats"
+
+    def test_tilde_is_expanded(self, tmp_config_dir, monkeypatch):
+        import freecad_ai.config as c
+        monkeypatch.setenv("HOME", "/home/tester")
+        cfg = AppConfig(chat_history_dir="~/chats")
+        assert c.conversations_dir(cfg) == "/home/tester/chats"
+
+    def test_round_trips_through_config_json(self, tmp_config_dir):
+        cfg = AppConfig(chat_history_dir="/data/chats")
+        save_config(cfg)
+        assert load_config().chat_history_dir == "/data/chats"
+
+    def test_default_is_empty(self):
+        assert AppConfig().chat_history_dir == ""

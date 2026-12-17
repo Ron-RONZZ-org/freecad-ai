@@ -19,7 +19,7 @@ An AI-powered assistant workbench for FreeCAD that generates and executes Python
 - **Image support** — viewport screenshots and images sent as vision blocks; auto-detected binary format rejection (PDF, ZIP, Office docs)
 - **Thinking mode** — enable LLM reasoning for complex multi-step tasks (Off / On / Extended)
 - **Context compacting** — automatically summarizes older messages when approaching context limits
-- **Fallback profiles** — when the chat model can't be reached (Ollama box off, vendor 503, revoked key), the turn is tried once on each profile you list, in order, and a note says which one answered
+- **Fallback profiles** — the profile list in the Settings **Profile** tab is the fallback order: the top profile is the default (chat) profile, and when it can't be reached (Ollama box off, vendor 503, revoked key) the turn is tried once on each profile down the list, with a note saying which one answered. Use "Set as default" (right-click) to move a profile to the top, or the ↑/↓ buttons to change fallback order
 - **Session resume** — save and load chat sessions to continue work later
 - **27 LLM providers** — Anthropic, OpenAI, Ollama, Gemini, OpenRouter, Requesty, Opper, Cloudflare Workers AI, Moonshot, DeepSeek, Qwen, Groq, Mistral, Together, Fireworks, xAI, Cohere, SambaNova, MiniMax, Llama, GitHub Models, HuggingFace, Zhipu, Perplexity, DemonRoute, Runcrate, Synap, plus any OpenAI-compatible endpoint via Custom
 - **Context-aware** — automatically includes document state (objects, properties, selection) in prompts
@@ -76,7 +76,7 @@ Restart FreeCAD. The **FreeCAD AI** workbench will appear in the workbench selec
 There are two ways to configure FreeCAD AI:
 
 - **Edit → Preferences → FreeCAD AI** has four pages (Provider, Behavior, Tools, MCP) showing the same settings as the workbench's Settings dialog (gear icon); both write `config.json` directly.
-- **Workbench Settings dialog** (gear icon in the chat panel) — the same four pages in one window.
+- **Workbench Settings dialog** (gear icon in the chat panel) — four tabs: **Global** (global LLM settings, tools, skills, hooks, saved files, system prompt), **Profile** (ordered profile list + per-profile editor, Model Parameters and Test Connection), **Connect** (external-agent box) and **MCP** (MCP servers + built-in MCP server). Export / Import / Restore default buttons sit left of Save; Export strips credentials, Import keeps the local ones, and Restore default resets settings while keeping the LLM profiles and MCP connections.
 
 Both UIs edit the same file, `<FreeCADAI dir>/config.json`; FreeCAD's own parameter store (`user.cfg`) holds no FreeCAD AI settings.
 
@@ -210,6 +210,11 @@ that window is set on the server, not in this workbench: start Ollama with
 Modelfile). Otherwise Ollama silently truncates the prompt at its own, much
 smaller default.
 
+The profile list in the **Profile** tab is ordered: the top entry is the
+default for chat, and a turn that cannot reach a profile tries the next one
+down the list. Right-click a profile for Rename, Duplicate, Delete and
+Set as default; the +/-/arrow buttons add, remove and reorder.
+
 Beyond the active profile chat uses, four utility jobs each pick their own
 profile from a dropdown in Settings: context compaction, skill evaluation,
 tool optimisation, and tool reranking. Left on **inherit**, a utility runs on
@@ -253,7 +258,7 @@ Type a request like *"Create a box 50mm x 30mm x 20mm"*. The AI generates Python
 
 ### Recovering a crashed session
 
-FreeCAD AI writes a recovery snapshot of the active document before every code execution, to `<FreeCADAI dir>/backups/`. This includes a document that has **never been saved**: it is exactly the document a crash loses outright, so it is written out with `saveCopy` (the live document's `FileName` and `Label` are left alone). Restore one with the **Restore from Backup** command — it always opens a *copy*, never overwrites your document. Snapshots are bounded by `max_backups` / `max_retention_age_days` in Settings → Behavior.
+FreeCAD AI writes a recovery snapshot of the active document before every code execution, to `<FreeCADAI dir>/backups/`. This includes a document that has **never been saved**: it is exactly the document a crash loses outright, so it is written out with `saveCopy` (the live document's `FileName` and `Label` are left alone). Restore one with the **Restore from Backup** command — it always opens a *copy*, never overwrites your document. Snapshots are bounded by `max_backups` / `max_retention_age_days` in Settings → Global → Saved Files.
 
 ### Act Mode
 
@@ -328,7 +333,7 @@ These same tools can be exposed as a standalone MCP server, so any MCP-capable c
 
 Three ways to start it, differing in who owns the FreeCAD process:
 
-- **The toolbar** — no paths, no command line. In the **FreeCAD AI** workbench, click **MCP Server** on the toolbar (or the matching entry in the FreeCAD AI menu) to start the server inside the running FreeCAD; click again to stop it. The URL is printed to the Report view, and the address lives in **AI Settings → MCP Servers**. The button reflects the real server state, so a server started either of the ways below shows as running and can be stopped from it too.
+- **The toolbar** — no paths, no command line. In the **FreeCAD AI** workbench, click **MCP Server** on the toolbar (or the matching entry in the FreeCAD AI menu) to start the server inside the running FreeCAD; click again to stop it. The URL is printed to the Report view, and the address lives in **AI Settings → MCP → MCP Servers**. The button reflects the real server state, so a server started either of the ways below shows as running and can be stopped from it too.
 
   ```bash
   claude mcp add --transport http freecad http://127.0.0.1:3000/mcp
@@ -409,7 +414,7 @@ def bolt_circle(diameter: float, count: int = 8, bolt_size: float = 6.5) -> str:
 - Return a `str` (success message) or `dict` with `output`/`data` keys
 - Docstring first line becomes the tool description
 
-User tools are prefixed with `user_` and available to the LLM, skills, and MCP server. Manage them in Settings → User Tools (Add, Remove, Reload). Enable "Scan FreeCAD macro directory" to also pick up compatible macros from FreeCAD's macro folder.
+User tools are prefixed with `user_` and available to the LLM, skills, and MCP server. Manage them in Settings → Global → User Tools (Add, Remove, Reload). Enable "Scan FreeCAD macro directory" to also pick up compatible macros from FreeCAD's macro folder.
 
 ### Thinking Mode
 
@@ -425,7 +430,7 @@ Thinking is displayed dimmed in the chat. Provider support varies — Anthropic 
 
 ### Session Resume
 
-Conversations are auto-saved after each LLM response. Click the **Load** button in the chat footer to resume a previous session from the last 20 saved conversations.
+Conversations are auto-saved after each LLM response. Click the **Load** button in the chat footer to resume a previous session from the last 20 saved conversations. **History** (right of Load) opens the folder where saved chats live; change it in Settings → Global → Saved Files → *Chat history storage path* (existing conversations are not moved).
 
 ### File Attachments
 
@@ -440,7 +445,7 @@ Attach files to chat messages via the **Attach** button, drag-and-drop, or paste
 **Why no built-in PDF/DOCX support?** FreeCAD AI has a strict zero-external-dependencies policy — it uses only Python stdlib and runs inside FreeCAD's bundled Python. PDF/DOCX parsing requires external C libraries that cannot be bundled portably. Instead, two extensibility paths are provided:
 
 1. **Hooks** — lightweight, user-installed shell commands. Create a `file_attach` hook that calls CLI tools like `pdftotext` or `pandoc`. See `docs/hooks/file-attach-example/` for a ready-to-use example. Text-only output.
-2. **MCP servers** — for rich conversion with images and structure preservation. Install a server like [markdownify-mcp](https://github.com/zcaceres/markdownify-mcp) in Settings → MCP Servers.
+2. **MCP servers** — for rich conversion with images and structure preservation. Install a server like [markdownify-mcp](https://github.com/zcaceres/markdownify-mcp) in Settings → MCP → MCP Servers.
 
 To install the example PDF hook:
 

@@ -18,7 +18,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 
-from ..config import CONVERSATIONS_DIR, get_config, prune_oldest_files
+from ..config import conversations_dir, get_config, prune_oldest_files
 from .references import format_reference_block
 
 
@@ -537,8 +537,9 @@ class Conversation:
 
     def save(self):
         """Save conversation to disk."""
-        os.makedirs(CONVERSATIONS_DIR, exist_ok=True)
-        path = os.path.join(CONVERSATIONS_DIR, f"{self.conversation_id}.json")
+        directory = conversations_dir()
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, f"{self.conversation_id}.json")
         data = {
             "conversation_id": self.conversation_id,
             "created_at": self.created_at,
@@ -549,7 +550,7 @@ class Conversation:
             json.dump(data, f, indent=2)
         cfg = get_config()
         prune_oldest_files(
-            CONVERSATIONS_DIR,
+            directory,
             lambda n: n.endswith(".json"),
             cfg.max_saved_conversations,
             cfg.max_retention_age_days,
@@ -558,7 +559,7 @@ class Conversation:
     @classmethod
     def load(cls, conversation_id: str) -> "Conversation":
         """Load a conversation from disk."""
-        path = os.path.join(CONVERSATIONS_DIR, f"{conversation_id}.json")
+        path = os.path.join(conversations_dir(), f"{conversation_id}.json")
         with open(path, "r") as f:
             data = json.load(f)
         return cls(
@@ -571,10 +572,11 @@ class Conversation:
     @staticmethod
     def list_saved() -> list[str]:
         """List saved conversation IDs, most recent first."""
-        if not os.path.exists(CONVERSATIONS_DIR):
+        directory = conversations_dir()
+        if not os.path.exists(directory):
             return []
-        files = [f for f in os.listdir(CONVERSATIONS_DIR) if f.endswith(".json")]
+        files = [f for f in os.listdir(directory) if f.endswith(".json")]
         # Sort by modification time, newest first
         files.sort(key=lambda f: os.path.getmtime(
-            os.path.join(CONVERSATIONS_DIR, f)), reverse=True)
+            os.path.join(directory, f)), reverse=True)
         return [f.replace(".json", "") for f in files]

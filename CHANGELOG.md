@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Chat history storage path and History button.** Settings → Global →
+  Saved Files has a *Chat history storage path* field (empty = the default
+  folder under the config directory; `~` and environment variables are
+  expanded). The chat footer gains a **History** button right of **Load**
+  that opens the resolved folder in the OS file manager. Existing
+  conversations are not moved when the path changes.
+
 - **Export / Import / Restore default in the Settings dialog.** Three
   buttons sit left of Save and apply immediately. Export writes a JSON file
   with all credentials stripped (profile API keys, `provider_keys`, the MCP

@@ -13,6 +13,7 @@ QSpinBox = QtWidgets.QSpinBox
 QCheckBox = QtWidgets.QCheckBox
 QPushButton = QtWidgets.QPushButton
 QLabel = QtWidgets.QLabel
+QLineEdit = QtWidgets.QLineEdit
 QPlainTextEdit = QtWidgets.QPlainTextEdit
 
 _THINKING = ["off", "on", "extended"]
@@ -332,6 +333,19 @@ class BehaviorPage(SettingsPage):
             translate("SettingsDialog", "Delete files older than:"),
             self.retention_days_spin)
 
+        from ...config import CONVERSATIONS_DIR
+        self.chat_history_edit = QLineEdit()
+        self.chat_history_edit.setPlaceholderText(CONVERSATIONS_DIR)
+        self.chat_history_edit.setToolTip(
+            translate("SettingsDialog",
+                      "Directory where saved chats (Load / Save) are stored. "
+                      "Leave empty for the default.\n"
+                      "Existing conversations are not moved when this path "
+                      "changes."))
+        files_layout.addRow(
+            translate("SettingsDialog", "Chat history storage path:"),
+            self.chat_history_edit)
+
         files_group.setLayout(files_layout)
         layout.addWidget(files_group)
 
@@ -388,6 +402,7 @@ class BehaviorPage(SettingsPage):
         self.session_logs_keep_spin.setValue(cfg.max_session_logs)
         self.backups_keep_spin.setValue(cfg.max_backups)
         self.retention_days_spin.setValue(cfg.max_retention_age_days)
+        self.chat_history_edit.setText(getattr(cfg, "chat_history_dir", "") or "")
         default_prompt = self._get_default_prompt_text()
         self._last_default_prompt = default_prompt
         self.system_prompt_edit.setPlainText(
@@ -422,6 +437,7 @@ class BehaviorPage(SettingsPage):
             "max_session_logs": self.session_logs_keep_spin.value(),
             "max_backups": self.backups_keep_spin.value(),
             "max_retention_age_days": self.retention_days_spin.value(),
+            "chat_history_dir": self.chat_history_edit.text().strip(),
             "system_prompt_override": "" if text == default else text,
         }
 
