@@ -72,6 +72,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Repository agent instructions and README refresh.** Added a root
+  `AGENTS.md` plus per-module `AGENTS.md` files (package, core, llm, tools,
+  ui, ui/settings_pages, mcp, extensions, hooks, utils, skills, tests,
+  resources, Resources, translations, docs); README now has CI/licence/
+  Python/FreeCAD badges, a table of contents, an up-to-date project layout,
+  the current built-in skills table and acknowledgements.
+
 - **Settings dialog split into four tabs.** **Global** holds every setting
   that is neither a connection nor per-profile (Limits, Behavior, Saved
   Files, System Prompt, Utility models, tools/skills/hooks/editor);

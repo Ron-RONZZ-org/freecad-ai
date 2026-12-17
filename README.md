@@ -1,8 +1,32 @@
 # FreeCAD AI
 
+[![CI](https://github.com/Ron-RONZZ-org/freecad-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/Ron-RONZZ-org/freecad-ai/actions/workflows/ci.yml)
+[![License: LGPL-2.1-or-later](https://img.shields.io/badge/license-LGPL--2.1--or--later-blue.svg)](LICENSE-CODE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)](https://www.python.org/)
+[![FreeCAD 1.0+](https://img.shields.io/badge/FreeCAD-1.0%2B-orange.svg)](https://www.freecad.org/)
+
 > **Alpha software** — this project is in early development. Expect rough edges, breaking changes, and the occasional FreeCAD crash from LLM-generated code. Use with caution and save your work frequently.
 
 An AI-powered assistant workbench for FreeCAD that generates and executes Python code to create 3D models from natural language descriptions.
+
+> **Fork note:** this repository is the ronzz.ORG fork of
+> [ghbalf/freecad-ai](https://github.com/ghbalf/freecad-ai). Forgejo
+> (`forgejo.ronzz.org/ronzz-org/freecad-ai`) is the source of truth; the
+> GitHub repository is a read-only mirror used for CI.
+
+## Contents
+
+- [Features](#features)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [Usage](#usage)
+- [Running macros & Dangerous mode](#running-macros--dangerous-mode)
+- [Translations](#translations)
+- [Project Structure](#project-structure)
+- [Contributing](#contributing)
+- [License](#license)
+- [Acknowledgements](#acknowledgements)
 
 ## Features
 
@@ -372,13 +396,17 @@ Skills are reusable instruction sets stored in `<FreeCADAI dir>/skills/`. Invoke
 | `/gear` | Involute spur gear from module and tooth count |
 | `/fastener-hole` | Clearance, counterbore, or countersink holes (ISO dimensions) |
 | `/lattice` | Grid, honeycomb, or diagonal infill patterns |
+| `/sketch-from-image` | Trace a reference image into a constrained sketch (needs vision) |
+| `/technical-drawing` | Create a TechDraw sheet and export SVG/PDF |
+| `/optimize-skill` | Run the iterative skill optimizer |
+| `/create-validation` | Author a `VALIDATION.md` for a skill |
 | `/skill-creator` | Create new skills interactively from the chat |
 
 **Creating custom skills:**
 
 You can create skills manually (see below) or use `/skill-creator` in the chat to have the AI walk you through it.
 
-```
+```text
 <FreeCADAI dir>/skills/
   my-skill/
     SKILL.md          # Instructions injected into the LLM prompt
@@ -387,7 +415,7 @@ You can create skills manually (see below) or use `/skill-creator` in the chat t
 
 The `SKILL.md` file contains instructions for the LLM. When invoked, these are injected into the prompt along with any arguments you provide. For example:
 
-```
+```text
 /enclosure 100x60x40mm, 2mm walls, snap-fit lid
 ```
 
@@ -557,56 +585,35 @@ cd translations && bash update_translations.sh
 
 ## Project Structure
 
-```
+```text
 freecad-ai/
-├── Init.py                    # Non-GUI init
-├── InitGui.py                 # Workbench registration + commands
-├── package.xml                # FreeCAD addon metadata
+├── Init.py / InitGui.py          # Non-GUI init + workbench registration/commands
+├── package.xml                   # FreeCAD addon metadata
+├── AGENTS.md                     # Agent rules (root)
+├── CONTRIBUTING.md               # Developer guide
+├── CHANGELOG.md                  # Keep a Changelog history
 ├── freecad_ai/
-│   ├── config.py              # Settings (provider, API key, mode, tools, thinking)
-│   ├── i18n.py                # Internationalization helpers
-│   ├── paths.py               # Path utilities
-│   ├── llm/
-│   │   ├── client.py          # HTTP client with SSE streaming + tool calling
-│   │   └── providers.py       # Provider registry
-│   ├── tools/
-│   │   ├── registry.py        # Tool abstractions + registry
-│   │   ├── freecad_tools.py   # 39 FreeCAD tool handlers
-│   │   └── setup.py           # Default registry factory
-│   ├── ui/
-│   │   ├── compat.py          # PySide2/PySide6 shim
-│   │   ├── chat_widget.py     # Chat dock + agentic tool loop
-│   │   ├── message_view.py    # Message + tool call rendering
-│   │   ├── code_review_dialog.py
-│   │   └── settings_dialog.py
-│   ├── core/
-│   │   ├── active_document.py # GUI-aligned active document resolution
-│   │   ├── executor.py        # Code execution with safety layers
-│   │   ├── context.py         # Document state inspector
-│   │   ├── system_prompt.py   # System prompt builder
-│   │   └── conversation.py    # Conversation history + compacting + save/load
-│   ├── hooks/
-│   │   ├── __init__.py        # Hooks package
-│   │   └── registry.py        # Hook lifecycle event dispatch
-│   └── extensions/
-│       ├── agents_md.py       # AGENTS.md loader (multi-location, includes, vars)
-│       ├── skills.py          # Skills registry + execution
-│       └── user_tools.py      # User extension tools (discover, validate, register)
-├── translations/
-│   ├── freecad_ai_de.ts       # German translation source
-│   └── update_translations.sh # Re-extract strings with pylupdate5
-├── skills/                    # Built-in skill definitions
-│   ├── enclosure/SKILL.md
-│   ├── gear/SKILL.md
-│   ├── fastener-hole/SKILL.md
-│   ├── thread-insert/SKILL.md
-│   ├── lattice/SKILL.md
-│   └── skill-creator/SKILL.md
-├── hooks/                     # Built-in hook examples
-│   └── log-tool-calls/
-└── resources/
-    └── icons/
-        └── freecad_ai.svg
+│   ├── AGENTS.md                 # Package-level agent instructions
+│   ├── config.py                 # Settings model, migration, config.json I/O
+│   ├── config_io.py              # Export / import / restore-default settings
+│   ├── paths.py / i18n.py        # Paths, translation helpers
+│   ├── agent_recipes.py          # External-agent command templates
+│   ├── llm/                      # Providers registry, stdlib LLM client, fallback
+│   ├── core/                     # Executor, conversation, prompt, loop control, headless
+│   ├── tools/                    # Tool registry + built-in FreeCAD/FEM/drawing/parameter tools
+│   ├── ui/                       # Chat dock, message view, settings pages, dialogs, icons
+│   │   └── settings_pages/       # Shared Settings/Preferences pages
+│   ├── mcp/                      # MCP client/manager, dual-era server, transports
+│   ├── extensions/               # Skills, user tools, project AGENTS.md loader
+│   ├── hooks/                    # Hook registry + lifecycle dispatch
+│   └── utils/                    # Secret sources, viewport/image helpers, API docs index
+├── skills/                       # Built-in skills (enclosure, gear, fastener-hole, …)
+├── hooks/                        # Built-in hook examples
+├── resources/icons/              # Workbench icons + bundled Lucide SVGs (ISC)
+├── Resources/Documents/          # FreeCAD workbench overview
+├── translations/                 # German .ts/.qm + update_translations.sh
+├── tests/                        # Unit tests (no FreeCAD) + integration tests (AppImage)
+└── docs/                         # Feature specs/plans and hook examples
 ```
 
 ## Contributing
@@ -616,4 +623,11 @@ Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set
 ## License
 
 - **Code:** LGPL-2.1 — see [LICENSE-CODE](LICENSE-CODE)
-- **Icons:** CC0-1.0 (public domain) — see [LICENSE-ICON](LICENSE-ICON)
+- **Workbench icons:** CC0-1.0 (public domain) — see [LICENSE-ICON](LICENSE-ICON)
+- **Bundled Lucide UI icons:** ISC — see [resources/icons/lucide/LICENSE](resources/icons/lucide/LICENSE)
+
+## Acknowledgements
+
+- Upstream project: [ghbalf/freecad-ai](https://github.com/ghbalf/freecad-ai)
+- Icons: [Lucide](https://lucide.dev) (ISC licence)
+- Built on [FreeCAD](https://www.freecad.org/) and Qt/PySide.
