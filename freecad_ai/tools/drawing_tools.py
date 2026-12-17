@@ -465,6 +465,90 @@ def _layout_view_centers(view_sizes, view_names, projection, spacing):
     return positions, _bbox(list(positions), positions)
 
 
+_ISO_VIEWS = frozenset({
+    "FrontTopRight", "FrontTopLeft", "FrontBottomRight", "FrontBottomLeft",
+})
+
+
+def _spread_layout(view_sizes, view_names, projection, spacing, area,
+                   padding=1.0):
+    """Spread the orthographic block and isometric views across the free area.
+
+    Keeps the orthographic views as one aligned group and distributes the
+    horizontal slack as [margin, gap, margin] with gap = 2*margin, placing the
+    isometric column on the right; both groups are centred vertically. Falls
+    back to the compact layout when there is nothing to spread or the area is
+    tight.
+    """
+    positions, compact_bbox = _layout_view_centers(
+        view_sizes, view_names, projection, spacing)
+    iso_names = [n for n in view_names if n in _ISO_VIEWS]
+    ortho_names = [n for n in view_names if n not in _ISO_VIEWS]
+    if not iso_names or not ortho_names or "Front" not in positions:
+        return positions, compact_bbox
+
+    def size(name):
+        return view_sizes.get(name, (1.0, 1.0))
+
+    xs = []
+    ys = []
+    for n in ortho_names:
+        w, h = size(n)
+        cx, cy = positions[n]
+        xs.extend((cx - w / 2.0, cx + w / 2.0))
+        ys.extend((cy - h / 2.0, cy + h / 2.0))
+    ominx, omaxx = min(xs), max(xs)
+    ominy, omaxy = min(ys), max(ys)
+    ow = omaxx - ominx
+    oh = omaxy - ominy
+    iso_sizes = [size(n) for n in iso_names]
+    iw = max(w for w, _h in iso_sizes)
+    ih = sum(h for _w, h in iso_sizes) + spacing * (len(iso_sizes) - 1)
+    usable_w = max(1.0, area[2] - 2 * padding)
+    usable_h = max(1.0, area[3] - 2 * padding)
+    if ow + iw + spacing > usable_w or max(oh, ih) > usable_h:
+        return positions, compact_bbox
+    slack = usable_w - (ow + iw)
+    margin = slack / 4.0
+    gap = slack / 2.0
+    if gap < spacing:
+        return positions, compact_bbox
+
+    area_cx = area[0] + area[2] / 2.0
+    area_cy = area[1] + area[3] / 2.0
+    ortho_left = area[0] + padding + margin
+    ortho_cx_target = ortho_left + ow / 2.0
+    ortho_cy = (ominy + omaxy) / 2.0
+    dx = ortho_cx_target - (ominx + omaxx) / 2.0
+    dy = area_cy - ortho_cy
+    new_positions = {}
+    for n in ortho_names:
+        cx, cy = positions[n]
+        new_positions[n] = (cx + dx, cy + dy)
+    iso_cx = ortho_left + ow + gap + iw / 2.0
+    cursor_top = area_cy + ih / 2.0
+    for n in iso_names:
+        w, h = size(n)
+        cy = cursor_top - h / 2.0
+        new_positions[n] = (iso_cx, cy)
+        cursor_top -= h + spacing
+    # Re-base so Front sits at the group origin; the handler centres the
+    # resulting group bounding box in the area.
+    front_x, front_y = new_positions["Front"]
+    for n in list(new_positions):
+        cx, cy = new_positions[n]
+        new_positions[n] = (cx - front_x, cy - front_y)
+    bx = []
+    by = []
+    for n in view_names:
+        w, h = size(n)
+        cx, cy = new_positions[n]
+        bx.extend((cx - w / 2.0, cx + w / 2.0))
+        by.extend((cy - h / 2.0, cy + h / 2.0))
+    bbox = (min(bx), min(by), max(bx), max(by))
+    return new_positions, bbox
+
+
 def _scale_candidates(requested_scale):
     standards = (1.0, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01,
                  0.005, 0.002, 0.001)
@@ -476,7 +560,7 @@ def _scale_candidates(requested_scale):
 
 
 def _plan_projection_layout(page, sources, view_names, projection,
-                            requested_scale, padding=1.0):
+                            requested_scale, padding=3.0):
     """Choose (scale, spacing, area, positions) before HLR runs.
 
     Estimates projected view sizes from sampled source edges, lays them out
@@ -489,7 +573,7 @@ def _plan_projection_layout(page, sources, view_names, projection,
     frame, title = _template_layout_rects(page)
     areas = _candidate_layout_areas(frame, title)
     best = None
-    for spacing in (8.0, 5.0, 3.0):
+    for spacing in (14.0, 12.0, 10.0, 8.0, 5.0, 3.0):
         for scale in _scale_candidates(requested_scale):
             scaled = {name: (w * scale, h * scale)
                       for name, (w, h) in view_sizes.items()}
@@ -507,15 +591,16 @@ def _plan_projection_layout(page, sources, view_names, projection,
                 key = (scale, spacing, area[2] * area[3])
                 if best is None or key > (best[0], best[1],
                                           best[2][2] * best[2][3]):
-                    best = (scale, spacing, area, positions)
+                    best = (scale, spacing, area)
                 break
     if best is None:
-        scaled = {name: (w * 0.001, h * 0.001)
-                  for name, (w, h) in view_sizes.items()}
-        positions, _ = _layout_view_centers(
-            scaled, view_names, projection, 3.0)
-        return 0.001, 3.0, (areas[0] if areas else frame), positions
-    return best
+        best = (0.001, 3.0, (areas[0] if areas else frame))
+    scale, spacing, area = best
+    scaled = {name: (w * scale, h * scale)
+              for name, (w, h) in view_sizes.items()}
+    positions, _bbox = _spread_layout(
+        scaled, view_names, projection, spacing, area, padding)
+    return scale, spacing, area, positions
 
 
 def _area_for_existing_projection(page, bbox, padding=1.0):

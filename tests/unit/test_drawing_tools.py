@@ -454,7 +454,7 @@ class TestPageLayoutMath:
             page, [], ["Front", "Top", "Right", "FrontTopRight"],
             "First angle", 1.0)
         assert scale in (0.5, 0.2)
-        assert spacing in (8.0, 5.0, 3.0)
+        assert spacing in (14.0, 12.0, 10.0, 8.0, 5.0, 3.0)
         assert area in [(20.0, 66.0, 267.0, 134.0),
                         (20.0, 10.0, 87.0, 190.0),
                         (10.0, 10.0, 277.0, 190.0)]
@@ -476,6 +476,25 @@ class TestPageLayoutMath:
         assert positions["FrontTopRight"][1] > positions["Top"][1]
         assert (bbox[2] - bbox[0]) >= (bbox[3] - bbox[1]) * 0.9
         assert positions["Top"][0] == 0.0
+
+
+
+    def test_spread_layout_uses_width_between_ortho_and_iso_blocks(self):
+        sizes = {
+            "Front": (41.5, 77.5), "Top": (41.5, 40.0),
+            "Right": (40.0, 77.5), "FrontTopRight": (39.5, 83.0),
+        }
+        area = (20.0, 66.0, 267.0, 134.0)
+        positions, bbox = dt._spread_layout(
+            sizes, ["Front", "Top", "Right", "FrontTopRight"],
+            "First angle", 14.0, area)
+        assert positions["Front"] == (0.0, 0.0)
+        assert positions["Right"][0] < 0
+        assert positions["Top"][0] == 0 and positions["Top"][1] < 0
+        assert positions["FrontTopRight"][0] > positions["Top"][0]
+        # The spread layout spans much more of the available width than the
+        # compact block (which is only ~136 mm wide here).
+        assert (bbox[2] - bbox[0]) > 180.0
 
 
 class TestExportPathResolution:

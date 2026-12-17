@@ -27,10 +27,10 @@ search, optimisation, macro runner, reranker).
   explicit `objects` (no implicit all-visible export; requires GUI). It
   samples source edges to choose a standard scale/spacing that fits the
   template's free area (excluding the title block) **before** HLR, assigns
-  explicit view positions (standard orthographic alignment; isometric views
-  packed compactly beside the block), waits for asynchronous TechDraw HLR
-  while pumping Qt events, centres the group, and fails rather than exporting
-  an incomplete sheet. `formats`
+  explicit view positions (standard orthographic alignment; orthographic and
+  isometric groups spread across the available width with balanced margins
+  and gaps), waits for asynchronous TechDraw HLR while pumping Qt events,
+  centres the groups, and fails rather than exporting an incomplete sheet. `formats`
   writes PDF and/or SVG from one projection pass; compatible generated
   pages/groups are reused without re-running HLR. Relative export filenames
   resolve under the configured Export path.
