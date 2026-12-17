@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Export / Import / Restore default in the Settings dialog.** Three
+  buttons sit left of Save and apply immediately. Export writes a JSON file
+  with all credentials stripped (profile API keys, `provider_keys`, the MCP
+  bearer token, the legacy reranker key; MCP server `env` is kept as
+  configuration). Import replaces the settings from such a file and keeps
+  the local credentials (same-named profiles keep their API key; current
+  `provider_keys` and MCP bearer token are kept). Restore default asks for
+  confirmation, resets every setting to the factory default and preserves
+  the LLM connection profiles (in order) and the MCP connection settings
+  (`mcp_servers`, server host/port/allowed hosts/bearer token/autostart).
+
 - **Doom-loop guard.** The tool loop now fingerprints every
   `(tool_name, arguments)` call and stops a model that repeats the same call
   with no successful document mutation: the first repeat is answered with a

@@ -10,6 +10,9 @@ changed.
 from .compat import QtWidgets
 from ..i18n import translate
 from ..config import get_config, notify_config_changed, save_current_config
+from ..config_io import (
+    ConfigIOError, apply_settings, import_settings, reset_settings,
+    write_settings_export)
 from .profile_editor import ProfileEditor
 from .settings_pages import BehaviorPage, ToolsPage
 from .settings_pages.profile_page import ProfilePage
@@ -25,6 +28,7 @@ QScrollArea = QtWidgets.QScrollArea
 QTabWidget = QtWidgets.QTabWidget
 QFrame = QtWidgets.QFrame
 QMessageBox = QtWidgets.QMessageBox
+QFileDialog = QtWidgets.QFileDialog
 
 
 def _scroll(widget):
@@ -142,6 +146,31 @@ class SettingsDialog(QDialog):
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
 
+        self.export_btn = QPushButton(translate("SettingsDialog", "Export"))
+        self.export_btn.setToolTip(translate(
+            "SettingsDialog",
+            "Export the current settings to a JSON file (credentials are "
+            "not included)"))
+        self.export_btn.clicked.connect(self._export_settings)
+        btn_layout.addWidget(self.export_btn)
+
+        self.import_btn = QPushButton(translate("SettingsDialog", "Import"))
+        self.import_btn.setToolTip(translate(
+            "SettingsDialog",
+            "Replace the settings from a JSON export; local credentials "
+            "are kept"))
+        self.import_btn.clicked.connect(self._import_settings)
+        btn_layout.addWidget(self.import_btn)
+
+        self.restore_default_btn = QPushButton(
+            translate("SettingsDialog", "Restore default"))
+        self.restore_default_btn.setToolTip(translate(
+            "SettingsDialog",
+            "Reset all settings to default (connection profiles and MCP "
+            "connections are kept)"))
+        self.restore_default_btn.clicked.connect(self._restore_default_settings)
+        btn_layout.addWidget(self.restore_default_btn)
+
         self.save_btn = QPushButton(translate("SettingsDialog", "Save"))
         self.save_btn.setStyleSheet(
             "QPushButton { padding: 6px 24px; font-weight: bold; }"
@@ -234,6 +263,69 @@ class SettingsDialog(QDialog):
             self._save()
         else:
             self.reject()
+
+    # ── Export / Import / Restore default (apply immediately) ──────
+
+    def _apply_new_config(self, new_cfg):
+        """Replace the live config, persist it, and reload every page."""
+        cfg = get_config()
+        apply_settings(cfg, new_cfg)
+        save_current_config()
+        notify_config_changed()
+        for page in self._pages():
+            page.after_save(cfg)
+        self._load_from_config()
+
+    def _export_settings(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, translate("SettingsDialog", "Export settings"),
+            "freecad-ai-settings.json",
+            translate("SettingsDialog", "JSON files (*.json)"))
+        if not path:
+            return
+        try:
+            write_settings_export(path, get_config())
+        except ConfigIOError as exc:
+            QMessageBox.critical(
+                self, translate("SettingsDialog", "Export failed"), str(exc))
+            return
+        QMessageBox.information(
+            self, translate("SettingsDialog", "Settings exported"),
+            translate("SettingsDialog", "Settings exported to:")
+            + f"\n{path}\n\n" + translate(
+                "SettingsDialog",
+                "Credentials are not included in the export."))
+
+    def _import_settings(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, translate("SettingsDialog", "Import settings"), "",
+            translate("SettingsDialog", "JSON files (*.json)"))
+        if not path:
+            return
+        try:
+            imported = import_settings(path, get_config())
+        except ConfigIOError as exc:
+            QMessageBox.critical(
+                self, translate("SettingsDialog", "Import failed"), str(exc))
+            return
+        self._apply_new_config(imported)
+        QMessageBox.information(
+            self, translate("SettingsDialog", "Settings imported"),
+            translate("SettingsDialog", "Settings imported from:")
+            + f"\n{path}")
+
+    def _restore_default_settings(self):
+        answer = QMessageBox.question(
+            self, translate("SettingsDialog", "Restore default settings"),
+            translate(
+                "SettingsDialog",
+                "You are about to restore all settings to default. This "
+                "cannot be undone. You are strongly encouraged to export "
+                "current setting first in case of later regret."),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        self._apply_new_config(reset_settings(get_config()))
 
     def _save(self):
         """OK: veto check, every page's changes, one save, one notify."""
