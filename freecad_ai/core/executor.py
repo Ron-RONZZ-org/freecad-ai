@@ -10,6 +10,7 @@ Safety layers:
   4. Auto-save — save document before execution so crashes don't lose work
 """
 
+import atexit
 import inspect
 import io
 import json
@@ -21,10 +22,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from dataclasses import dataclass
 
-from ..utils.proc import hidden_process_kwargs
+from ..utils.proc import hidden_process_group_kwargs, terminate_process_group
+from . import sandbox_skips
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +43,32 @@ _USER_CODE_END = "__FCAI_USER_CODE_END__"
 # a bad document can log dozens of distinct ones. The message goes to an LLM as
 # context, so it is truncated rather than allowed to crowd out the code.
 _MAX_CONSOLE_ERRORS = 10
+
+# How long the sandbox child may spend opening and recomputing the document
+# copy before user code starts. A hung restore (for example a pathological
+# TechDraw projection) must be reported as such quickly, not burn the full
+# code-execution timeout and then masquerade as "code timed out".
+_SANDBOX_RESTORE_TIMEOUT = 15
+_SANDBOX_POLL_INTERVAL = 0.05
+SANDBOX_RESTORE_TIMEOUT_PREFIX = (
+    "Sandbox: headless FreeCAD could not restore the document copy"
+)
+
+# Sandbox children currently running (own process group). Killed on timeout
+# and at interpreter exit so an AppImage grandchild cannot outlive FreeCAD AI.
+_live_sandbox_children = set()
+
+
+def _kill_live_sandbox_children():
+    for proc in list(_live_sandbox_children):
+        try:
+            terminate_process_group(proc)
+        except Exception:
+            pass
+        _live_sandbox_children.discard(proc)
+
+
+atexit.register(_kill_live_sandbox_children)
 
 # Set once the sandbox has reported a broken console-capture channel, so the
 # warning names the problem on the first pre-check of the session instead of
@@ -133,6 +162,8 @@ class ExecutionResult:
     stdout: str
     stderr: str
     code: str
+    sandbox_skipped: bool = False
+    sandbox_restore_failed: bool = False
 
 
 # Fence tags we treat as executable Python. Deliberately narrow: this text is
@@ -416,6 +447,15 @@ try:
         if _s["null"] or _s["invalid"] or _s["invalid_state"]:
             _baseline_bad.add(_s["name"])
 
+    # Open + baseline recompute are done. The parent watches this file to tell
+    # a restore hang from a user-code timeout; it must appear before the user
+    # code can run.
+    try:
+        with open({ready_path!r}, "w") as _ready_file:
+            _ready_file.write("ready\\n")
+    except Exception:
+        pass
+
     # Everything logged up to here describes the document as it was opened.
     _os.write(2, b"\\n{begin_marker}\\n")
 
@@ -515,13 +555,16 @@ finally:
 
 
 
-def _build_child_script(code, *, document_path, result_path, mode="sandbox"):
+def _build_child_script(code, *, document_path, result_path, mode="sandbox",
+                        ready_path=None):
     """Source of the script a FreeCAD console child runs.
 
     ``sandbox``: the pass/fail pre-check used by execute_code.
     ``headless``: execute_code_headless (#114).
     """
     if mode == "sandbox":
+        if ready_path is None:
+            ready_path = result_path + ".ready"
         return _SANDBOX_HARNESS.format(
             collect_fn_src=inspect.getsource(_collect_object_issues),
             begin_marker=_USER_CODE_BEGIN,
@@ -530,6 +573,7 @@ def _build_child_script(code, *, document_path, result_path, mode="sandbox"):
             open_block=_open_block(document_path, "Sandbox", "SandboxTest"),
             indented_code="\n".join("    " + line for line in code.splitlines()),
             result_path=result_path,
+            ready_path=ready_path,
         )
     if mode == "headless":
         return _HEADLESS_HARNESS.format(
@@ -542,11 +586,63 @@ def _build_child_script(code, *, document_path, result_path, mode="sandbox"):
     raise ValueError("unknown child-script mode: {!r}".format(mode))
 
 
-def _sandbox_test(code: str, timeout: int = 15, document_path: str | None = None) -> tuple:
+def _restore_timeout_error(restore_timeout: int) -> str:
+    return (
+        "{} within {} seconds (opening/recomputing the copy hung — e.g. a "
+        "heavy TechDraw projection). The generated code was NOT run. Ask the "
+        "user to confirm skipping the sandbox pre-check for this document for "
+        "this session, or simplify the document so it opens headless."
+    ).format(SANDBOX_RESTORE_TIMEOUT_PREFIX, restore_timeout)
+
+
+def _is_sandbox_restore_timeout(error: str) -> bool:
+    return bool(error and str(error).startswith(SANDBOX_RESTORE_TIMEOUT_PREFIX))
+
+
+def _wait_for_sandbox(proc, ready_file, timeout, wait_hook=None, *,
+                      clock=None, sleep=None):
+    """Wait for the sandbox child, enforcing separate restore/code budgets.
+
+    Returns ``(timed_out_phase, restore_timeout)`` where ``timed_out_phase`` is
+    ``"restore"``, ``"code"`` or ``None``. The restore budget is capped so an
+    unopenable document is reported promptly instead of consuming the whole
+    execution timeout; once the ready marker exists the user's code gets the
+    full ``timeout`` budget (issue #14).
+    """
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    restore_timeout = max(1, min(int(timeout), _SANDBOX_RESTORE_TIMEOUT))
+    restore_deadline = clock() + restore_timeout
+    code_deadline = None
+    while proc.poll() is None:
+        now = clock()
+        if code_deadline is None and os.path.exists(ready_file):
+            code_deadline = now + timeout
+        if code_deadline is None:
+            if now >= restore_deadline:
+                return "restore", restore_timeout
+        elif now >= code_deadline:
+            return "code", restore_timeout
+        if wait_hook is not None:
+            try:
+                wait_hook()
+            except Exception:
+                logger.warning("Sandbox wait hook raised", exc_info=True)
+        sleep(_SANDBOX_POLL_INTERVAL)
+    return None, restore_timeout
+
+
+def _sandbox_test(code: str, timeout: int = 15, document_path: str | None = None,
+                  wait_hook=None) -> tuple:
     """Test code in a headless FreeCAD subprocess.
 
     Returns (safe: bool, error_message: str).
     If FreeCAD console is not available, returns (True, "") to skip sandboxing.
+
+    The child runs in its own process group (AppImage grandchildren must be
+    killed too) and marks a ready file once the document copy opened and its
+    baseline recompute finished. A timeout before that marker is reported as a
+    restore hang, not as "code timed out".
     """
     freecad_bin = _find_freecad_cmd()
     if not freecad_bin:
@@ -554,30 +650,61 @@ def _sandbox_test(code: str, timeout: int = 15, document_path: str | None = None
 
     result_file = tempfile.mktemp(suffix=".json")
     script_file = tempfile.mktemp(suffix=".py")
+    ready_file = result_file + ".ready"
 
     harness = _build_child_script(
-        code, document_path=document_path, result_path=result_file, mode="sandbox")
+        code, document_path=document_path, result_path=result_file,
+        mode="sandbox", ready_path=ready_file)
 
+    proc = None
     try:
         with open(script_file, "w") as f:
             f.write(harness)
 
-        proc = subprocess.run(
-            [freecad_bin, "-c", script_file],
-            timeout=timeout,
-            capture_output=True,
-            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-            **hidden_process_kwargs(),
-        )
+        with tempfile.TemporaryFile() as stdout_f, \
+                tempfile.TemporaryFile() as stderr_f:
+            try:
+                proc = subprocess.Popen(
+                    [freecad_bin, "-c", script_file],
+                    stdout=stdout_f,
+                    stderr=stderr_f,
+                    env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+                    **hidden_process_group_kwargs(),
+                )
+            except OSError as e:
+                logger.warning("Sandbox could not start %s: %s", freecad_bin, e)
+                return True, ""  # Sandbox unavailable — don't block execution
 
-        if proc.returncode != 0 and proc.returncode > 0:
+            _live_sandbox_children.add(proc)
+            try:
+                timed_out_phase, restore_timeout = _wait_for_sandbox(
+                    proc, ready_file, timeout, wait_hook)
+            finally:
+                _live_sandbox_children.discard(proc)
+
+            if timed_out_phase is not None:
+                try:
+                    terminate_process_group(proc)
+                except Exception:
+                    logger.warning("Failed to terminate timed-out sandbox child",
+                                   exc_info=True)
+                if timed_out_phase == "restore":
+                    return False, _restore_timeout_error(restore_timeout)
+                return False, "Sandbox: code timed out after {} seconds".format(timeout)
+
+            stdout_f.seek(0)
+            stderr_f.seek(0)
+            stderr = stderr_f.read()
+            returncode = proc.returncode
+
+        if returncode != 0 and returncode > 0:
             # Non-zero but not a signal — Python error
-            stderr = proc.stderr.decode(errors="replace")[-500:]
-            return False, "Sandbox: code raised an error:\n" + stderr
+            tail = stderr.decode(errors="replace")[-500:]
+            return False, "Sandbox: code raised an error:\n" + tail
 
-        if proc.returncode < 0:
+        if returncode < 0:
             # Killed by signal (e.g. SIGSEGV = -11)
-            sig = -proc.returncode
+            sig = -returncode
             sig_name = signal.Signals(sig).name if sig in signal.Signals._value2member_map_ else str(sig)
             return False, (
                 "Sandbox: code CRASHED FreeCAD (signal {}). "
@@ -597,7 +724,7 @@ def _sandbox_test(code: str, timeout: int = 15, document_path: str | None = None
             # a failure is precisely the false positive of issue #82.
             console_errors = []
             if result.get("console_capture") == "ok":
-                console_errors = _console_errors_from_stderr(proc.stderr)
+                console_errors = _console_errors_from_stderr(stderr)
 
             if result["ok"] and not console_errors:
                 return True, ""
@@ -622,15 +749,14 @@ def _sandbox_test(code: str, timeout: int = 15, document_path: str | None = None
         return False, (
             "Sandbox: the test process did not finish (no result was written). "
             "This usually means the code crashed FreeCAD. FreeCAD said:\n"
-            + proc.stderr.decode(errors="replace")[-500:])
+            + stderr.decode(errors="replace")[-500:])
 
-    except subprocess.TimeoutExpired:
-        return False, "Sandbox: code timed out after {} seconds".format(timeout)
-    except Exception as e:
-        # Sandbox itself failed — don't block execution
+    except Exception:
+        # Sandbox itself failed — don't block execution, but leave a trace.
+        logger.warning("Sandbox pre-check failed unexpectedly", exc_info=True)
         return True, ""
     finally:
-        for f in (script_file, result_file):
+        for f in (script_file, result_file, ready_file):
             try:
                 os.unlink(f)
             except OSError:
@@ -801,7 +927,8 @@ def _configured_timeout(default: int = _DEFAULT_EXECUTION_TIMEOUT) -> int:
 
 
 def execute_code(code: str, timeout: int | None = None, sandbox: bool = True,
-                 skip_safety: bool = False, static_check: bool = True) -> ExecutionResult:
+                 skip_safety: bool = False, static_check: bool = True,
+                 wait_hook=None) -> ExecutionResult:
     """Execute Python code in FreeCAD's context.
 
     The code runs with FreeCAD modules available in its namespace.
@@ -825,6 +952,10 @@ def execute_code(code: str, timeout: int | None = None, sandbox: bool = True,
         whose code is generated by us and whose real payload they validated
         themselves (run_skill_script). The sandbox, timeout, undo and
         auto-save still apply.
+
+    wait_hook: Optional callable invoked while waiting on the sandbox child
+        (the GUI passes a Qt event-pump so the UI does not freeze). Core stays
+        Qt-free.
     """
     if timeout is None:
         timeout = _configured_timeout()
@@ -847,39 +978,68 @@ def execute_code(code: str, timeout: int | None = None, sandbox: bool = True,
     # the check: it has no on-disk file, but it is still the document the code
     # is about to touch.
     sandbox_copy_path = None
+    sandbox_skipped = False
     if sandbox and not skip_safety:
         pre_doc = get_synced_active_document()
-        try:
-            sandbox_copy_path = _sandbox_document_copy(pre_doc)
-        except Exception as e:
-            return ExecutionResult(
-                success=False,
-                stdout="",
-                stderr=f"Sandbox: could not copy document for validation: {e}",
-                code=code,
-            )
-        try:
-            # The dry-run must get the same budget as the live execution
-            # (which arms a SIGALRM for the full `timeout`). Capping it lower
-            # made valid-but-slow code — e.g. scaling a complex shape with
-            # Shape.transformGeometry — fail the pre-check with a spurious
-            # "timed out after 15 seconds" and never run (issue #14).
-            safe, sandbox_err = _sandbox_test(
-                code, timeout=timeout, document_path=sandbox_copy_path
-            )
-            if not safe:
+        if sandbox_skips.is_skip_approved(pre_doc):
+            # Explicitly approved by the user for this document + session.
+            # Only Layer 2 is skipped: static validation, timeout, undo and
+            # auto-save still run, and the skip is announced in the result.
+            sandbox_skipped = True
+            logger.warning(
+                "Sandbox pre-check skipped for document %r (user-approved "
+                "for this session)", sandbox_skips.document_label(pre_doc))
+        else:
+            cached_failure = sandbox_skips.restore_failure_message(pre_doc)
+            if cached_failure:
+                # Circuit breaker: the copy already hung once for this
+                # document revision; fail fast instead of repeating it.
                 return ExecutionResult(
                     success=False,
                     stdout="",
-                    stderr=sandbox_err,
+                    stderr=cached_failure,
+                    code=code,
+                    sandbox_restore_failed=True,
+                )
+            try:
+                sandbox_copy_path = _sandbox_document_copy(pre_doc)
+            except Exception as e:
+                return ExecutionResult(
+                    success=False,
+                    stdout="",
+                    stderr=f"Sandbox: could not copy document for validation: {e}",
                     code=code,
                 )
-        finally:
-            if sandbox_copy_path:
-                try:
-                    os.unlink(sandbox_copy_path)
-                except OSError:
-                    pass
+            try:
+                # The dry-run must get the same budget as the live execution
+                # (which arms a SIGALRM for the full `timeout`). Capping it lower
+                # made valid-but-slow code — e.g. scaling a complex shape with
+                # Shape.transformGeometry — fail the pre-check with a spurious
+                # "timed out after 15 seconds" and never run (issue #14).
+                extra = {}
+                if wait_hook is not None:
+                    extra["wait_hook"] = wait_hook
+                safe, sandbox_err = _sandbox_test(
+                    code, timeout=timeout, document_path=sandbox_copy_path,
+                    **extra
+                )
+                if not safe:
+                    restore_failed = _is_sandbox_restore_timeout(sandbox_err)
+                    if restore_failed:
+                        sandbox_skips.record_restore_failure(pre_doc, sandbox_err)
+                    return ExecutionResult(
+                        success=False,
+                        stdout="",
+                        stderr=sandbox_err,
+                        code=code,
+                        sandbox_restore_failed=restore_failed,
+                    )
+            finally:
+                if sandbox_copy_path:
+                    try:
+                        os.unlink(sandbox_copy_path)
+                    except OSError:
+                        pass
 
     # No active document is fine: the code may be what creates one (#149).
     # It then runs without an undo transaction — there is nothing to undo
@@ -964,10 +1124,12 @@ def execute_code(code: str, timeout: int | None = None, sandbox: bool = True,
         stdout=captured_out.getvalue(),
         stderr=captured_err.getvalue(),
         code=code,
+        sandbox_skipped=sandbox_skipped,
     )
 
 
-def validate_code(code: str, timeout: int = 15, skip_safety: bool = False) -> ExecutionResult:
+def validate_code(code: str, timeout: int = 15, skip_safety: bool = False,
+                  wait_hook=None) -> ExecutionResult:
     """Run static + sandbox validation without touching the live document.
 
     Runs Layer 1 (static pattern check) and Layer 2 (headless subprocess
@@ -994,6 +1156,17 @@ def validate_code(code: str, timeout: int = 15, skip_safety: bool = False) -> Ex
 
     from .active_document import get_synced_active_document
     pre_doc = get_synced_active_document()
+    if sandbox_skips.is_skip_approved(pre_doc):
+        logger.warning(
+            "Sandbox pre-check skipped for document %r (user-approved for "
+            "this session)", sandbox_skips.document_label(pre_doc))
+        return ExecutionResult(
+            success=True, stdout="", stderr="", code=code, sandbox_skipped=True)
+    cached_failure = sandbox_skips.restore_failure_message(pre_doc)
+    if cached_failure:
+        return ExecutionResult(
+            success=False, stdout="", stderr=cached_failure, code=code,
+            sandbox_restore_failed=True)
     sandbox_copy_path = None
     try:
         sandbox_copy_path = _sandbox_document_copy(pre_doc)
@@ -1005,7 +1178,11 @@ def validate_code(code: str, timeout: int = 15, skip_safety: bool = False) -> Ex
             code=code,
         )
     try:
-        safe, err = _sandbox_test(code, timeout=timeout, document_path=sandbox_copy_path)
+        extra = {}
+        if wait_hook is not None:
+            extra["wait_hook"] = wait_hook
+        safe, err = _sandbox_test(
+            code, timeout=timeout, document_path=sandbox_copy_path, **extra)
     finally:
         if sandbox_copy_path:
             try:
@@ -1014,7 +1191,11 @@ def validate_code(code: str, timeout: int = 15, skip_safety: bool = False) -> Ex
                 pass
     if safe:
         return ExecutionResult(success=True, stdout="", stderr="", code=code)
-    return ExecutionResult(success=False, stdout="", stderr=err, code=code)
+    restore_failed = _is_sandbox_restore_timeout(err)
+    if restore_failed:
+        sandbox_skips.record_restore_failure(pre_doc, err)
+    return ExecutionResult(success=False, stdout="", stderr=err, code=code,
+                           sandbox_restore_failed=restore_failed)
 
 
 def _validate_code(code: str) -> list[str]:

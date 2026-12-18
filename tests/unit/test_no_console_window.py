@@ -96,16 +96,32 @@ class TestSandboxPreCheckSpawn:
     """core/executor.py — the sandbox dry-run, which runs on every
     execute_code and is therefore the window users see most."""
 
-    def test_requests_no_window(self, windows, monkeypatch, tmp_path):
+    class _FakeProc:
+        pid = 4242
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            pass
+
+    def test_requests_no_window_and_own_process_group(self, windows, monkeypatch, tmp_path):
         from freecad_ai.core import executor
 
         seen = {}
 
-        def fake_run(cmd, **kwargs):
+        def fake_popen(cmd, **kwargs):
             seen.update(kwargs)
-            raise subprocess.TimeoutExpired(cmd, 1)
+            return self._FakeProc()
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr(subprocess, "Popen", fake_popen)
         monkeypatch.setattr(executor, "_find_freecad_cmd", lambda: "/usr/bin/freecadcmd")
         monkeypatch.setattr(executor.tempfile, "mktemp",
                             lambda suffix="": str(tmp_path / f"f{suffix}"))
@@ -114,27 +130,29 @@ class TestSandboxPreCheckSpawn:
 
         assert "creationflags" in seen
         assert seen["creationflags"] & CREATE_NO_WINDOW
+        assert seen["creationflags"] & CREATE_NEW_PROCESS_GROUP
 
-    def test_still_captures_output_on_posix(self, monkeypatch, tmp_path):
-        """The fix must not disturb the captured-stdout contract the sandbox
-        relies on to read FreeCAD's console errors."""
+    def test_captures_output_and_own_session_on_posix(self, monkeypatch, tmp_path):
+        """The child gets its own session (timeout kills the group) and its
+        stderr is redirected to a file for the console-error verdict."""
         from freecad_ai.core import executor
 
         seen = {}
 
-        def fake_run(cmd, **kwargs):
+        def fake_popen(cmd, **kwargs):
             seen.update(kwargs)
-            raise subprocess.TimeoutExpired(cmd, 1)
+            return self._FakeProc()
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr(subprocess, "Popen", fake_popen)
         monkeypatch.setattr(executor, "_find_freecad_cmd", lambda: "/usr/bin/freecadcmd")
         monkeypatch.setattr(executor.tempfile, "mktemp",
                             lambda suffix="": str(tmp_path / f"f{suffix}"))
 
         executor._sandbox_test("pass", timeout=1)
 
-        assert seen["capture_output"] is True
+        assert seen["start_new_session"] is True
         assert "creationflags" not in seen
+        assert seen["stdout"] is not None and seen["stderr"] is not None
 
 
 class TestHeadlessSpawn:

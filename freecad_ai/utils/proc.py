@@ -13,7 +13,9 @@ already passed.
 """
 
 import os
+import signal
 import subprocess
+import time
 
 
 def _no_window_flag() -> int:
@@ -52,3 +54,35 @@ def hidden_process_group_kwargs() -> dict:
 
     flags = _no_window_flag() | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     return {"creationflags": flags} if flags else {}
+
+
+def terminate_process_group(proc, grace_s: float = 3.0, clock=None, sleep=None) -> None:
+    """Stop *proc* and every child in its process group.
+
+    A direct-child kill is not enough on POSIX: the FreeCAD AppImage runs the
+    real binary as a grandchild, so only ``os.killpg`` reaches it. Send
+    SIGTERM first to let FreeCAD flush/exit cleanly, then SIGKILL whatever is
+    left after *grace_s*.
+
+    ``clock`` and ``sleep`` are injectable for deterministic tests.
+    """
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+
+    def send(sig):
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, sig)
+            elif sig == signal.SIGTERM:
+                proc.terminate()
+            else:
+                proc.kill()
+        except OSError:  # already gone
+            pass
+
+    send(signal.SIGTERM)
+    deadline = clock() + grace_s
+    while proc.poll() is None and clock() < deadline:
+        sleep(0.1)
+    send(getattr(signal, "SIGKILL", signal.SIGTERM))
+    proc.wait()

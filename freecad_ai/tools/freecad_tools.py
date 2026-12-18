@@ -32,6 +32,49 @@ def _coerce_str_list(value):
     return value
 
 
+def _pump_ui_events():
+    """Process pending Qt events so the GUI stays responsive while waiting.
+
+    Used as the executor's ``wait_hook`` during the sandbox pre-check. No-op
+    outside a Qt application (console tests, MCP server).
+    """
+    try:
+        from ..ui.compat import QtWidgets
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.processEvents()
+    except Exception:
+        pass
+
+
+def _execution_result_data(result):
+    """Structured sandbox flags for a ToolResult from execute_code().
+
+    ``sandbox_restore_failed`` lets the GUI offer the user an explicit
+    confirmation to skip the pre-check for this document; ``sandbox_skipped``
+    is surfaced in the output so a skipped check is never silent.
+    """
+    data = {}
+    if getattr(result, "sandbox_skipped", False):
+        data["sandbox_skipped"] = True
+    if getattr(result, "sandbox_restore_failed", False):
+        from ..core import sandbox_skips
+        from ..core.active_document import resolve_active_document
+        doc = resolve_active_document()
+        data["sandbox_restore_failed"] = True
+        data["document_key"] = sandbox_skips.document_key(doc)
+        data["document_label"] = sandbox_skips.document_label(doc)
+    return data
+
+
+def _with_sandbox_note(output: str, result) -> str:
+    if getattr(result, "sandbox_skipped", False):
+        return (output + "\n\n[Sandbox pre-check skipped for this document — "
+                "approved by the user for this session. Static validation, "
+                "timeout, undo and backup still applied.]")
+    return output
+
+
 def _with_undo(label: str, func):
     """Run func inside a FreeCAD undo transaction. Returns ToolResult."""
     from ..core.active_document import get_synced_active_document
@@ -46,7 +89,8 @@ def _with_undo(label: str, func):
     doc.openTransaction(label)
     try:
         result = func(doc)
-        doc.recompute()
+        if not (isinstance(result, ToolResult) and result.data.get("skip_recompute")):
+            doc.recompute()
         doc.commitTransaction()
         return result
     except Exception as e:
@@ -3450,6 +3494,86 @@ GET_DOCUMENT_STATE = ToolDefinition(
 )
 
 
+# ── list_properties ─────────────────────────────────────────
+
+def _format_property_value(value) -> str:
+    try:
+        text = str(value)
+    except Exception:
+        text = "<unprintable>"
+    text = text.replace("\r", " ").replace("\n", " ")
+    if len(text) > 200:
+        text = text[:197] + "..."
+    return text
+
+
+def _property_lines(target) -> list:
+    lines = []
+    try:
+        names = sorted(str(n) for n in (target.PropertiesList or []))
+    except Exception:
+        return ["  (unavailable)"]
+    for name in names:
+        try:
+            type_id = target.getTypeIdOfProperty(name)
+        except Exception:
+            type_id = "?"
+        try:
+            value = getattr(target, name)
+        except Exception as e:
+            value = f"<error: {e}>"
+        lines.append(f"  {name} ({type_id}) = {_format_property_value(value)}")
+    return lines
+
+
+def _handle_list_properties(object_name: str) -> ToolResult:
+    """List Data and View (GUI) properties of an object, read-only."""
+    from ..core.active_document import resolve_active_document
+
+    doc = resolve_active_document()
+    if not doc:
+        return ToolResult(
+            success=False, output="",
+            error="No active document — open a document first.")
+    obj = _get_object(doc, object_name)
+    if not obj:
+        return ToolResult(
+            success=False, output="",
+            error=f"Object '{object_name}' not found.")
+
+    lines = [f"## Properties of '{obj.Label}' ({obj.TypeId})", "", "Data:"]
+    lines.extend(_property_lines(obj))
+    view = getattr(obj, "ViewObject", None)
+    lines.append("")
+    if view is not None:
+        lines.append("View:")
+        lines.extend(_property_lines(view))
+    else:
+        lines.append("View: (unavailable — no FreeCAD GUI in this session)")
+    output = "\n".join(lines)
+    return ToolResult(success=True, output=output,
+                      data={"object": obj.Name, "label": obj.Label,
+                            "type": obj.TypeId})
+
+
+LIST_PROPERTIES = ToolDefinition(
+    name="list_properties",
+    description=(
+        "List an object's Data and View (GUI) property names, types, and "
+        "current values — read-only. Use this before modify_property: it "
+        "shows TechDraw View properties such as ViewObject.Fontsize, "
+        "LineWidth and Arrowsize that are not Data properties. "
+        "modify_property accepts ViewObject.<name> (or the bare name when no "
+        "Data property has it)."
+    ),
+    category="query",
+    parameters=[
+        ToolParam("object_name", "string", "Internal name or label of the object"),
+    ],
+    handler=_handle_list_properties,
+)
+
+
 # ── create_variable_set ────────────────────────────────────
 
 def _handle_create_variable_set(
@@ -3735,38 +3859,67 @@ def _handle_modify_property(
     property_name: str,
     value: str | int | float | bool | list = "",
 ) -> ToolResult:
-    """Modify a property on an object."""
+    """Modify a Data or ViewObject property on an object."""
 
     def do(doc):
         obj = _get_object(doc, object_name)
         if not obj:
             return ToolResult(success=False, output="", error=f"Object '{object_name}' not found")
 
-        if getattr(obj, "TypeId", "") == "Spreadsheet::Sheet":
+        requested = str(property_name)
+        view_prefix = None
+        name = requested
+        if requested.startswith("ViewObject.") or requested.startswith("View."):
+            view_prefix, _, name = requested.partition(".")
+
+        if view_prefix is None and getattr(obj, "TypeId", "") == "Spreadsheet::Sheet":
             from .parameter_tools import resolve_cell
-            if resolve_cell(obj, property_name):
+            if resolve_cell(obj, name):
                 return ToolResult(
                     success=False, output="",
-                    error=(f"'{property_name}' is a cell of spreadsheet "
+                    error=(f"'{requested}' is a cell of spreadsheet "
                            f"'{obj.Label}'. modify_property would change only "
                            "its computed value, and the change would be lost "
                            f"on reload. Use edit_spreadsheet(object_name="
-                           f"'{obj.Name}', set={{'{property_name}': <value>}})."),
+                           f"'{obj.Name}', set={{'{name}': <value>}})."),
                 )
 
-        if not hasattr(obj, property_name):
+        target = obj
+        is_view = False
+        if view_prefix is not None:
+            view = getattr(obj, "ViewObject", None)
+            if view is None:
+                return ToolResult(
+                    success=False, output="",
+                    error=(f"Object '{object_name}' has no ViewObject in this "
+                           "FreeCAD session (view properties require the GUI)."))
+            target = view
+            is_view = True
+        elif not hasattr(obj, name):
+            view = getattr(obj, "ViewObject", None)
+            if view is not None and hasattr(view, name):
+                target = view
+                is_view = True
+            else:
+                return ToolResult(
+                    success=False, output="",
+                    error=f"Object '{object_name}' has no property '{requested}'"
+                )
+
+        display = f"ViewObject.{name}" if is_view else name
+        try:
+            current = getattr(target, name)
+        except Exception as e:
             return ToolResult(
                 success=False, output="",
-                error=f"Object '{object_name}' has no property '{property_name}'"
-            )
+                error=f"Could not read {object_name}.{display}: {e}")
 
-        current = getattr(obj, property_name)
         resolved = _resolve_relative_value(current, value)
         relative = resolved != value
 
         # Float/Integer/Bool properties reject strings like "60" (#121)
         try:
-            type_id = obj.getTypeIdOfProperty(property_name)
+            type_id = target.getTypeIdOfProperty(name)
         except Exception:
             type_id = ""
         if type_id in ("App::PropertyFloat", "App::PropertyInteger",
@@ -3774,19 +3927,48 @@ def _handle_modify_property(
             from .parameter_tools import coerce_for_property
             resolved = coerce_for_property(type_id, resolved)
 
+        # A no-op write must not touch the object: setattr on an App
+        # property marks it touched, and recomputing a heavy TechDraw sheet
+        # for `Scale = 1.0 (was 1.0)` can queue minutes of work.
+        same = False
+        try:
+            same = bool(resolved == current)
+        except Exception:
+            same = False
+        if not same:
+            try:
+                same = str(resolved).strip() == str(current).strip()
+            except Exception:
+                same = False
+        if same:
+            return ToolResult(
+                success=True,
+                output=f"{object_name}.{display} is already {current}; unchanged",
+                data={"name": object_name, "property": display,
+                      "value": current, "previous": current,
+                      "changed": False, "skip_recompute": True},
+            )
+
         # Report old→new for relative changes
         if relative:
-            msg = f"Set {object_name}.{property_name} = {resolved} (was {current}, applied {value})"
+            msg = f"Set {object_name}.{display} = {resolved} (was {current}, applied {value})"
         else:
-            msg = f"Set {object_name}.{property_name} = {resolved}"
+            msg = f"Set {object_name}.{display} = {resolved}"
 
-        setattr(obj, property_name, resolved)
-        return ToolResult(
-            success=True,
-            output=msg,
-            data={"name": object_name, "property": property_name,
-                  "value": resolved, "previous": current},
-        )
+        try:
+            setattr(target, name, resolved)
+        except Exception as e:
+            return ToolResult(
+                success=False, output="",
+                error=f"Could not set {object_name}.{display}: {e}")
+
+        data = {"name": object_name, "property": display,
+                "value": resolved, "previous": current, "changed": True}
+        if is_view:
+            # View properties do not affect the model graph; a document
+            # recompute would needlessly rerun TechDraw/PartDesign work.
+            data["skip_recompute"] = True
+        return ToolResult(success=True, output=msg, data=data)
 
     return _with_undo("Modify Property", do)
 
@@ -3797,12 +3979,18 @@ MODIFY_PROPERTY = ToolDefinition(
         "Modify a property on a document object (e.g. Length, Width, Height, Radius). "
         "Values can be absolute (50) or relative expressions: "
         "'+10%' (increase by 10%), '-20%' (decrease by 20%), '*1.5' (multiply by 1.5), "
-        "'+5' (add 5mm), '-3' (subtract 3mm)."
+        "'+5' (add 5mm), '-3' (subtract 3mm). "
+        "Also reaches View (GUI) properties such as TechDraw Fontsize, LineWidth, "
+        "Arrowsize: pass 'ViewObject.Fontsize' or the bare property name when no "
+        "Data property has it. Use list_properties to see both Data and View "
+        "properties and their current values."
     ),
     category="modeling",
     parameters=[
         ToolParam("object_name", "string", "Internal name of the object"),
-        ToolParam("property_name", "string", "Name of the property to modify"),
+        ToolParam("property_name", "string",
+                  "Name of the property to modify (Data property, or "
+                  "'ViewObject.<name>' for a View/GUI property such as Fontsize)"),
         ToolParam("value", "string",
                   "New value or relative expression (e.g. 50, '+10%', '*1.5', '+5')"),
     ],
@@ -3891,16 +4079,20 @@ def _handle_execute_code(code: str) -> ToolResult:
     from ..core.active_document import resolve_active_document
     from ..core.dangerous_mode import get_dangerous_mode
 
-    result = execute_code(code, skip_safety=get_dangerous_mode().active)
+    result = execute_code(code, skip_safety=get_dangerous_mode().active,
+                          wait_hook=_pump_ui_events)
     if result.success:
         output = result.stdout.strip() if result.stdout.strip() else "Code executed successfully"
+        output = _with_sandbox_note(output, result)
         doc = resolve_active_document()
         data = {"stdout": result.stdout}
+        data.update(_execution_result_data(result))
         if doc:
             data["document"] = doc.Name
         return ToolResult(success=True, output=output, data=data)
     else:
-        return ToolResult(success=False, output=result.stdout, error=result.stderr)
+        return ToolResult(success=False, output=result.stdout, error=result.stderr,
+                          data=_execution_result_data(result))
 
 
 EXECUTE_CODE = ToolDefinition(
@@ -4056,12 +4248,15 @@ def _handle_run_macro(macro: str) -> ToolResult:
     except (OSError, UnicodeDecodeError) as e:
         return ToolResult(success=False, output="", error=f"Could not read macro: {e}")
 
-    result = execute_code(code, skip_safety=dangerous)
+    result = execute_code(code, skip_safety=dangerous, wait_hook=_pump_ui_events)
     if result.success:
         out = result.stdout.strip() or f"Macro '{macro}' ran successfully (no output)."
-        return ToolResult(success=True, output=out,
-                          data={"macro": path, "stdout": result.stdout})
-    return ToolResult(success=False, output=result.stdout, error=result.stderr)
+        out = _with_sandbox_note(out, result)
+        data = {"macro": path, "stdout": result.stdout}
+        data.update(_execution_result_data(result))
+        return ToolResult(success=True, output=out, data=data)
+    return ToolResult(success=False, output=result.stdout, error=result.stderr,
+                      data=_execution_result_data(result))
 
 
 RUN_MACRO = ToolDefinition(
@@ -5883,12 +6078,16 @@ def _handle_run_skill_script(skill: str, script: str, args="") -> ToolResult:
             return ToolResult(success=False, output="",
                               error="Pre-execution validation failed:\n" + "\n".join(warnings))
     result = execute_code(build_script_wrapper(path, argv), skip_safety=dangerous,
-                          static_check=False)  # wrapper text is ours; files validated above
+                          static_check=False,  # wrapper text is ours; files validated above
+                          wait_hook=_pump_ui_events)
     if result.success:
         out = result.stdout.strip() or f"Script '{script}' ran successfully (no output)."
-        return ToolResult(success=True, output=out,
-                          data={"script": path, "stdout": result.stdout})
-    return ToolResult(success=False, output=result.stdout, error=result.stderr)
+        out = _with_sandbox_note(out, result)
+        data = {"script": path, "stdout": result.stdout}
+        data.update(_execution_result_data(result))
+        return ToolResult(success=True, output=out, data=data)
+    return ToolResult(success=False, output=result.stdout, error=result.stderr,
+                      data=_execution_result_data(result))
 
 
 RUN_SKILL_SCRIPT = ToolDefinition(
@@ -6244,6 +6443,7 @@ ALL_TOOLS = [
     SAVE_DOCUMENT,
     CLOSE_DOCUMENT,
     GET_DOCUMENT_STATE,
+    LIST_PROPERTIES,
     CREATE_VARIABLE_SET,
     CREATE_SPREADSHEET,
     SET_EXPRESSION,

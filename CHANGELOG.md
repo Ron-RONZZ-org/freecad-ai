@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`list_properties` query tool.** Lists an object's Data and View (GUI)
+  properties with types and current values, read-only — including TechDraw
+  view properties such as `Fontsize`, `LineWidth` and `Arrowsize`.
+  `modify_property` now reaches those too (`ViewObject.<name>` or a bare name
+  fallback) and treats a same-value write as a no-op (no `setattr`, no
+  recompute), so inspecting or re-setting `Scale = 1.0` no longer touches a
+  heavy document.
+
+- **Restore-hang handling for the `execute_code` sandbox pre-check.** The
+  harness now writes a ready marker once the document copy opened and its
+  baseline recompute finished, and the parent enforces separate restore and
+  code timeouts: a hang before the marker is reported as
+  `Sandbox: headless FreeCAD could not restore the document copy …` (the code
+  was not run), not "code timed out". The child also gets its own process
+  group and is killed with the whole group on timeout (`terminate_process_group`
+  shared with `execute_code_headless`), so an AppImage grandchild cannot leak.
+  A restore failure is cached per document revision so later calls fail fast
+  instead of repeating the hang, and the GUI asks for explicit user
+  confirmation before allowing the sandbox pre-check to be skipped for that
+  document for the rest of the session (static validation, timeout, undo and
+  backup stay active; the skip is announced in the tool output and never
+  persisted). The wait pumps Qt events so the UI stays responsive.
+
 - **Storage settings tab and chat history migration.** A new **Storage**
   tab (after Profile, and a matching Preferences page) holds:
   - **Path** — *Chat history storage path*, *Export path* (relative or bare

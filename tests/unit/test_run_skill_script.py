@@ -24,9 +24,10 @@ def skill(tmp_path, monkeypatch):
 def calls(monkeypatch):
     recorded = []
 
-    def fake_execute_code(code, skip_safety=False, static_check=True):
+    def fake_execute_code(code, skip_safety=False, static_check=True,
+                          wait_hook=None):
         recorded.append({"code": code, "skip_safety": skip_safety,
-                         "static_check": static_check})
+                         "static_check": static_check, "wait_hook": wait_hook})
         return SimpleNamespace(success=True, stdout="made\n", stderr="")
 
     monkeypatch.setattr(ft, "execute_code", fake_execute_code)

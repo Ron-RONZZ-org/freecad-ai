@@ -149,6 +149,15 @@ try:
         if _s["null"] or _s["invalid"] or _s["invalid_state"]:
             _baseline_bad.add(_s["name"])
 
+    # Open + baseline recompute are done. The parent watches this file to tell
+    # a restore hang from a user-code timeout; it must appear before the user
+    # code can run.
+    try:
+        with open('/tmp/fcai_r.json.ready', "w") as _ready_file:
+            _ready_file.write("ready\n")
+    except Exception:
+        pass
+
     # Everything logged up to here describes the document as it was opened.
     _os.write(2, b"\n__FCAI_USER_CODE_BEGIN__\n")
 

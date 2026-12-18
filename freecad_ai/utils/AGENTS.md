@@ -17,7 +17,9 @@ capture/image conversion, and the offline FreeCAD API docs index.
 - **`proc.py`** — `hidden_process_kwargs()` prevents console windows on
   Windows (no-op POSIX); `hidden_process_group_kwargs()` adds process-group
   isolation (POSIX `start_new_session`, Windows new process group + hidden
-  window) used for AppImage/sandbox children.
+  window) used for AppImage/sandbox children; `terminate_process_group(proc)`
+  sends SIGTERM then SIGKILL to the whole group (injectable clock/sleep for
+  tests), shared by `core/headless.py` and the sandbox pre-check.
 - **`viewport.py`** — `capture_viewport_image(width, height, background)`
   saves the active FreeCAD view via `FreeCADGui` to a temp PNG and returns
   bytes or `None` when no GUI/view; image resize/base64 helpers and

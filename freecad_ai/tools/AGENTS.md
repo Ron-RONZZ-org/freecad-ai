@@ -19,7 +19,14 @@ search, optimisation, macro runner, reranker).
   tools (from `USER_TOOLS_DIR`, optional FreeCAD macro dir), and integrates
   connected MCP servers.
 - **`freecad_tools.py`** — the main FreeCAD handlers (`ALL_TOOLS`); all calls
-  act on the currently active document.
+  act on the currently active document. `list_properties` is the read-only
+  inspector for Data and ViewObject properties; `modify_property` reaches
+  ViewObject properties (`ViewObject.<name>` or a bare-name fallback) and
+  treats a same-value write as a no-op (no `setattr`, no recompute).
+  `execute_code`/`run_macro`/`run_skill_script` pass a Qt event-pump as the
+  executor's `wait_hook`, surface `sandbox_restore_failed` + document key in
+  `ToolResult.data` for the GUI confirmation, and announce a user-approved
+  `sandbox_skipped` pre-check in the output.
 - **`executor_utils.py`** — `MainThreadToolExecutor` and Qt-aware
   `QtMainThreadToolExecutor`; `run_on_main(fn)` dispatches from a worker
   thread; `current_thread_interrupted()` supports cancellation.
