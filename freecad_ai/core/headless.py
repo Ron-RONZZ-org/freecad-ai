@@ -18,7 +18,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 
-from ..utils.proc import hidden_process_group_kwargs
+from ..utils.proc import hidden_process_group_kwargs, terminate_process_group
 
 KEEP_RUNS = 20
 OUTPUT_CAP = 20_000
@@ -145,25 +145,7 @@ def run_headless(code, *, freecad_bin, run_dir, document_path, timeout,
 
 def _kill_group(proc, clock, sleep):
     """SIGTERM the child's process group, then SIGKILL whatever is left."""
-    def send(sig):
-        try:
-            if os.name == "posix":
-                os.killpg(proc.pid, sig)
-            elif sig == signal.SIGTERM:
-                proc.terminate()
-            else:
-                proc.kill()
-        except OSError:  # already gone
-            pass
-
-    send(signal.SIGTERM)
-    deadline = clock() + KILL_GRACE_S
-    while proc.poll() is None and clock() < deadline:
-        sleep(0.1)
-    # Unconditional: the direct child may have exited on SIGTERM while a
-    # grandchild ignored it.
-    send(getattr(signal, "SIGKILL", signal.SIGTERM))
-    proc.wait()
+    terminate_process_group(proc, grace_s=KILL_GRACE_S, clock=clock, sleep=sleep)
 
 
 def _read(path):

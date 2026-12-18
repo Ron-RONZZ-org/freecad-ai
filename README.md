@@ -327,10 +327,11 @@ Tool calling is enabled by default. Disable it by setting `enable_tools: false` 
 | `list_documents` | List all open documents with object counts and active indicator |
 | `switch_document` | Switch the active FreeCAD document by name or label |
 | `get_document_state` | Inspect current objects and properties |
+| `list_properties` | List an object's Data and ViewObject properties with types and current values |
 | `create_variable_set` | Create a VarSet with named variables for parametric modeling |
 | `create_spreadsheet` | Create a Spreadsheet with named variables for parametric modeling |
 | `set_expression` | Bind object properties to expressions (parametric relationships) |
-| `modify_property` | Change any object property (supports relative: +10%, *1.5) |
+| `modify_property` | Change any object property (supports relative: +10%, *1.5) or ViewObject property (e.g. `ViewObject.Fontsize`); same-value writes are no-ops |
 | `read_variable_set` | Read a VarSet's variables with types, units and expressions |
 | `edit_variable_set` | Change, add or remove VarSet variables (unit-aware) |
 | `read_spreadsheet` | Read spreadsheet cells: alias, contents, computed value |
@@ -570,6 +571,22 @@ never write this for you.
 
 > Note: behavior described here is verified on Linux; the macro-directory
 > resolution uses FreeCAD's cross-platform API but is untested on macOS/Windows.
+
+### When the sandbox pre-check cannot open a document
+
+The sandbox pre-check opens a copy of the active document in a separate
+headless FreeCAD process. If that copy hangs during restore (for example a
+very heavy TechDraw projection), the pre-check reports a **restore hang** —
+not a code timeout — and the generated code is not run. The document is
+remembered for the session so later calls fail fast instead of repeating the
+hang.
+
+FreeCAD AI then asks for your explicit confirmation to **skip the sandbox
+pre-check for that document for the rest of this session**. If you agree, code
+for that document runs without the headless dry-run; static validation, the
+execution timeout, undo transactions and the automatic backup still apply, and
+the tool output announces that the pre-check was skipped. Nothing is persisted
+to `config.json`, and the model cannot grant itself this approval.
 
 ## Translations
 

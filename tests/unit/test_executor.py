@@ -17,6 +17,42 @@ from freecad_ai.core.executor import (
 )
 
 
+class _FakePopenProcess:
+    """Minimal Popen stand-in for _sandbox_test's child process."""
+
+    def __init__(self, cmd, kwargs, *, returncode=0, stdout=b"", stderr=b"",
+                 on_start=None):
+        self.pid = 4242
+        self.returncode = returncode
+        for stream, payload in ((kwargs.get("stdout"), stdout),
+                                (kwargs.get("stderr"), stderr)):
+            if stream is not None and payload:
+                stream.write(payload)
+                stream.flush()
+        if on_start is not None:
+            on_start(cmd, kwargs)
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def terminate(self):
+        self.returncode = -15
+
+    def kill(self):
+        self.returncode = -9
+
+
+def _fake_popen(*, returncode=0, stdout=b"", stderr=b"", on_start=None):
+    def fake(cmd, **kwargs):
+        return _FakePopenProcess(
+            cmd, kwargs, returncode=returncode, stdout=stdout,
+            stderr=stderr, on_start=on_start)
+    return fake
+
+
 class TestExtractCodeBlocks:
     def test_single_block(self):
         text = "Here's code:\n```python\nprint('hello')\n```\nDone."
@@ -277,22 +313,19 @@ class TestSandboxHarnessForcesExit:
     def test_generated_harness_forces_process_exit(self):
         captured = {}
 
-        class _FakeProc:
-            returncode = 0
-
-        def _fake_run(cmd, **kwargs):
+        def on_start(cmd, kwargs):
             # cmd == [freecad_bin, "-c", script_file]; capture the harness the
             # sandbox wrote before it would have run FreeCAD.
             with open(cmd[2]) as fh:
                 captured["harness"] = fh.read()
-            return _FakeProc()
 
         with patch(
             "freecad_ai.core.executor._find_freecad_cmd",
             return_value="/usr/bin/freecadcmd",
         ):
             with patch(
-                "freecad_ai.core.executor.subprocess.run", side_effect=_fake_run
+                "freecad_ai.core.executor.subprocess.Popen",
+                side_effect=_fake_popen(on_start=on_start)
             ):
                 executor._sandbox_test("x = 1", timeout=5)
 
@@ -840,19 +873,17 @@ class TestAMissingResultIsAFailure:
     kills FreeCAD pass the pre-check and reach the live session."""
 
     def test_no_result_file_fails(self, tmp_path):
-        class _FakeProc:
-            returncode = 0
-            stderr = (b"__FCAI_USER_CODE_BEGIN__\n"
-                      b"Exception while processing file: harness.py "
-                      b"[No shells or compsolids found in shape]\n")
+        stderr = (b"__FCAI_USER_CODE_BEGIN__\n"
+                  b"Exception while processing file: harness.py "
+                  b"[No shells or compsolids found in shape]\n")
 
         with patch("freecad_ai.core.executor.tempfile.mktemp",
                    side_effect=[str(tmp_path / "result.json"),
                                 str(tmp_path / "harness.py")]), patch(
                 "freecad_ai.core.executor._find_freecad_cmd",
                 return_value="/usr/bin/freecadcmd"), patch(
-                "freecad_ai.core.executor.subprocess.run",
-                return_value=_FakeProc()):
+                "freecad_ai.core.executor.subprocess.Popen",
+                side_effect=_fake_popen(stderr=stderr)):
             ok, msg = executor._sandbox_test("x = 1", timeout=5)
 
         assert ok is False
@@ -959,8 +990,8 @@ class TestSandboxGuiStub:
 
         with patch("freecad_ai.core.executor._find_freecad_cmd", return_value="/bin/true"), \
                 patch("builtins.open", spy_open), \
-                patch("subprocess.run") as run:
-            run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+                patch("freecad_ai.core.executor.subprocess.Popen",
+                      side_effect=_fake_popen()):
             executor._sandbox_test("pass", timeout=1)
         return captured.get("src", "")
 
@@ -1018,18 +1049,14 @@ class TestConsoleCaptureVisibility:
     def test_the_harness_records_why_the_observer_did_not_install(self):
         captured = {}
 
-        class _FakeProc:
-            returncode = 0
-
-        def _fake_run(cmd, **kwargs):
+        def on_start(cmd, kwargs):
             with open(cmd[2]) as fh:
                 captured["harness"] = fh.read()
-            return _FakeProc()
 
         with patch("freecad_ai.core.executor._find_freecad_cmd",
                    return_value="/usr/bin/freecadcmd"):
-            with patch("freecad_ai.core.executor.subprocess.run",
-                       side_effect=_fake_run):
+            with patch("freecad_ai.core.executor.subprocess.Popen",
+                       side_effect=_fake_popen(on_start=on_start)):
                 executor._sandbox_test("x = 1", timeout=5)
 
         harness = captured.get("harness", "")
@@ -1147,19 +1174,14 @@ class TestTheHarnessDelimitsAndGatesTheStream:
     def _harness(self, code="x = 1"):
         captured = {}
 
-        class _FakeProc:
-            returncode = 0
-            stderr = b""
-
-        def _fake_run(cmd, **kwargs):
+        def on_start(cmd, kwargs):
             with open(cmd[2]) as fh:
                 captured["h"] = fh.read()
-            return _FakeProc()
 
         with patch("freecad_ai.core.executor._find_freecad_cmd",
                    return_value="/usr/bin/freecadcmd"):
-            with patch("freecad_ai.core.executor.subprocess.run",
-                       side_effect=_fake_run):
+            with patch("freecad_ai.core.executor.subprocess.Popen",
+                       side_effect=_fake_popen(on_start=on_start)):
                 executor._sandbox_test(code, timeout=5)
         return captured["h"]
 
@@ -1209,22 +1231,17 @@ class TestStderrErrorsReachTheVerdict:
         result_file = str(tmp_path / "result.json")
         script_file = str(tmp_path / "harness.py")
 
-        class _FakeProc:
-            returncode = 0
-
-        _FakeProc.stderr = stderr
-
-        def _fake_run(cmd, **kwargs):
+        def on_start(cmd, kwargs):
             with open(result_file, "w") as fh:
                 json.dump(payload, fh)
-            return _FakeProc()
 
         with patch("freecad_ai.core.executor.tempfile.mktemp",
                    side_effect=[result_file, script_file]):
             with patch("freecad_ai.core.executor._find_freecad_cmd",
                        return_value="/usr/bin/freecadcmd"):
-                with patch("freecad_ai.core.executor.subprocess.run",
-                           side_effect=_fake_run):
+                with patch("freecad_ai.core.executor.subprocess.Popen",
+                           side_effect=_fake_popen(stderr=stderr,
+                                                   on_start=on_start)):
                     return executor._sandbox_test("x = 1", timeout=5)
 
     def test_a_window_error_fails_an_otherwise_clean_run(self, tmp_path):

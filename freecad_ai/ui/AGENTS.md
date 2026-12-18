@@ -43,6 +43,10 @@ dialogs, icons, and the PySide2/PySide6 compatibility shim.
   zero-valued `FCAIDim_*` dimensions once their projected view geometry is
   ready (FreeCAD evaluates dimensions before async TechDraw HLR finishes on
   load, so saved auto-dimensions otherwise read 0 until touched).
+- **`sandbox_confirm.py`** — explicit `QMessageBox` confirmation used by
+  `chat_widget._execute_tool_call` and `code_review_dialog` when a tool result
+  reports `sandbox_restore_failed`; only a Yes click approves skipping the
+  sandbox pre-check for that document for the rest of the session.
 
 ## Constraints and Invariants
 

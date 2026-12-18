@@ -1880,4 +1880,24 @@ Beim Wiederherstellen wird eine Kopie geöffnet — Ihr aktuelles Dokument wird 
     </message>
 </context>
 
+<context>
+    <name>SandboxConfirm</name>
+    <message>
+        <source>this document</source>
+        <translation>dieses Dokument</translation>
+    </message>
+    <message>
+        <source>Skip sandbox pre-check for this document?</source>
+        <translation>Sandbox-Vorprüfung für dieses Dokument überspringen?</translation>
+    </message>
+    <message>
+        <source>Headless FreeCAD could not restore the document copy for '{name}'. The generated code was NOT run.</source>
+        <translation>Headless-FreeCAD konnte die Dokumentkopie für „{name}“ nicht wiederherstellen. Der generierte Code wurde NICHT ausgeführt.</translation>
+    </message>
+    <message>
+        <source>Skipping the pre-check runs AI-generated code without the headless sandbox dry-run for this document for the rest of this session.&#10;&#10;Static validation, the execution timeout, undo transactions and the automatic backup still apply.&#10;&#10;Skip the sandbox pre-check for this document?</source>
+        <translation>Wenn Sie die Vorprüfung überspringen, läuft KI-generierter Code ohne den Headless-Sandbox-Test für dieses Dokument für den Rest dieser Sitzung.&#10;&#10;Statische Validierung, Ausführungs-Timeout, Undo-Transaktionen und die automatische Sicherung gelten weiterhin.&#10;&#10;Sandbox-Vorprüfung für dieses Dokument überspringen?</translation>
+    </message>
+</context>
+
 </TS>

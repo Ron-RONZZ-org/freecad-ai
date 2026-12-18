@@ -3369,6 +3369,16 @@ class ChatDockWidget(QDockWidget):
             with progress_context(
                     lambda msg: self._on_tool_progress(tool_name, msg)):
                 tool_result = self._tool_registry.execute(tool_name, arguments)
+                data = getattr(tool_result, "data", None) or {}
+                if data.get("sandbox_restore_failed"):
+                    # Never skip the pre-check on the model's word alone: ask
+                    # the user explicitly, then retry the same tool call once.
+                    if self._confirm_sandbox_skip(data):
+                        from ..core import sandbox_skips
+                        sandbox_skips.approve_skip(
+                            data.get("document_key") or "",
+                            data.get("document_label") or "")
+                        tool_result = self._tool_registry.execute(tool_name, arguments)
             result = {
                 "success": tool_result.success,
                 "output": tool_result.output,
@@ -3379,6 +3389,20 @@ class ChatDockWidget(QDockWidget):
         # Signal the worker thread that the result is ready
         if self._worker:
             self._worker.set_tool_result(result)
+
+    def _confirm_sandbox_skip(self, data) -> bool:
+        """Ask the user to approve skipping the sandbox pre-check."""
+        key = data.get("document_key") or ""
+        if not key:
+            return False
+        try:
+            from .compat import QtWidgets
+            if QtWidgets.QApplication.instance() is None:
+                return False
+        except Exception:
+            return False
+        from .sandbox_confirm import confirm_skip_precheck
+        return confirm_skip_precheck(self, data.get("document_label") or "")
 
     # ── Code execution ──────────────────────────────────────
 

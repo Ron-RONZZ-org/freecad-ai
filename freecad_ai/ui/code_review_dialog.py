@@ -254,11 +254,27 @@ class CodeReviewDialog(QDialog):
         else:
             self.result_text.setVisible(False)
 
+    def _confirm_skip_precheck(self) -> bool:
+        """Ask the user to skip the sandbox pre-check for the active doc."""
+        from ..core import sandbox_skips
+        from ..core.active_document import resolve_active_document
+        from .sandbox_confirm import confirm_skip_precheck
+        doc = resolve_active_document()
+        if confirm_skip_precheck(self, sandbox_skips.document_label(doc)):
+            sandbox_skips.approve_skip(doc)
+            return True
+        return False
+
     def _check(self):
         """Validate the code in a sandbox without touching the live document."""
         self.code = self.code_edit.toPlainText()
         from ..core.dangerous_mode import get_dangerous_mode
-        result = validate_code(self.code, skip_safety=get_dangerous_mode().active)
+        from ..tools.freecad_tools import _pump_ui_events
+        result = validate_code(self.code, skip_safety=get_dangerous_mode().active,
+                               wait_hook=_pump_ui_events)
+        if result.sandbox_restore_failed and self._confirm_skip_precheck():
+            result = validate_code(self.code, skip_safety=get_dangerous_mode().active,
+                                   wait_hook=_pump_ui_events)
         self._render_result(
             result,
             translate("CodeReviewDialog", "Validated — no errors in sandbox."),
@@ -269,7 +285,10 @@ class CodeReviewDialog(QDialog):
     def _execute(self):
         """Execute the code and show results."""
         self.code = self.code_edit.toPlainText()
-        self.execution_result = execute_code(self.code)
+        from ..tools.freecad_tools import _pump_ui_events
+        self.execution_result = execute_code(self.code, wait_hook=_pump_ui_events)
+        if self.execution_result.sandbox_restore_failed and self._confirm_skip_precheck():
+            self.execution_result = execute_code(self.code, wait_hook=_pump_ui_events)
         self._render_result(
             self.execution_result,
             translate("CodeReviewDialog", "Code executed successfully."),
