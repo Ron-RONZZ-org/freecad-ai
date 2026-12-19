@@ -212,7 +212,7 @@ class TestDocumentSkipPolicy:
         sandbox_skips.approve_skip(doc)
         with patch("freecad_ai.core.executor._sandbox_test",
                    side_effect=AssertionError("sandbox must be skipped")), \
-                patch("freecad_ai.core.executor._sandbox_document_copy",
+                patch("freecad_ai.core.executor._make_sandbox_copy",
                       side_effect=AssertionError("copy must be skipped")), \
                 patch("freecad_ai.core.active_document.get_synced_active_document",
                       return_value=doc), \
@@ -237,13 +237,13 @@ class TestDocumentSkipPolicy:
 
         def fake_copy(_doc):
             calls["copy"] += 1
-            return str(copy_path)
+            return str(copy_path), None, []
 
-        def fake_sandbox(code, timeout=15, document_path=None):
+        def fake_sandbox(code, timeout=15, document_path=None, **kwargs):
             calls["sandbox"] += 1
             return False, executor._restore_timeout_error(15)
 
-        with patch("freecad_ai.core.executor._sandbox_document_copy",
+        with patch("freecad_ai.core.executor._make_sandbox_copy",
                    side_effect=fake_copy), \
                 patch("freecad_ai.core.executor._sandbox_test",
                       side_effect=fake_sandbox), \

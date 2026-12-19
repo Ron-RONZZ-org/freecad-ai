@@ -8,10 +8,10 @@ from freecad_ai.core import system_prompt, tool_guidance
 def test_act_mode_tools_unchanged():
     # Prompt caching (#47) needs the chat prompt byte-identical across
     # unrelated changes. Re-record only on a deliberate rule change (each one
-    # costs every user one cache miss) — last: post-#159 branch rules
-    # (viewport verification, boolean pitfalls, export_drawing).
+    # costs every user one cache miss) — last: merged branch rules (viewport
+    # verification, boolean pitfalls, export_drawing, search_freecad_api).
     h = hashlib.sha256(system_prompt.ACT_MODE_TOOLS.encode()).hexdigest()
-    assert h == "188eaf7359fb9cf1c8663590f76661dba8ed0fb7221add29dfa8a04e9b331f92"
+    assert h == "03974874acf920ea52742cb04daa68377d5844b15d2c718c46c3d61b8715e5e2"
 
 
 def test_act_mode_tools_ends_with_the_shared_guidance():
@@ -79,7 +79,7 @@ KEPT_BULLETS = (
     "- For solid shapes (box, cylinder, sphere, cone, torus): use `create_primitive` (auto-creates a Body; pass body_name to add to an existing Body, operation=\"subtractive\" to cut)",
     "- For complex profiles or swept shapes: `create_body` → `create_sketch` → `pad_sketch` / `pocket_sketch` / `revolve_sketch`",
     "- To sketch on a SELECTED or named planar face of an existing solid (e.g. \"sketch on the selected face\"): use `create_sketch` with `support` + `face` (get the face name from `list_faces`). It handles the attachment, planar-face validation, and offset — do NOT hand-write a macro that sets `AttachmentSupport`/`MapMode`.",
-    "- To drill a hole / cut a feature into a SINGLE existing solid: add a subtractive feature INSIDE that Body — `create_primitive(operation=\"subtractive\", body_name=...)` or `pocket_sketch`. Do NOT use `boolean_operation` for this; a Part boolean buries the original sketch/pad and makes the model history uneditable.",
+    "- To drill a hole / cut a feature into a SINGLE existing solid: add a subtractive feature INSIDE that Body — `create_hole` for round/screw holes, else `create_primitive(operation=\"subtractive\", body_name=...)` or `pocket_sketch`. Do NOT use `boolean_operation` for this; a Part boolean buries the original sketch/pad and makes the model history uneditable.",
     "- For booleans between two SEPARATE objects: use `boolean_operation` (it auto-uses a parametric PartDesign::Boolean when both are Bodies, preserving history)",
     "- For chaining multiple transformations (e.g. linear pattern + mirror) into one feature: use `multi_transform` — accepts multiple features to transform as a group (order matters: last feature = tip)",
     "- For changing object properties (length, width, label, visibility, etc.): use `modify_property`",

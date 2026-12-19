@@ -6,7 +6,8 @@ from datetime import datetime
 
 from ..compat import QtWidgets
 from ...agent_recipes import (
-    dialable_url, generic_snippets, render_command, reset_recipes,
+    TOKEN_ENV_REF, TOKEN_ENV_VAR, dialable_url, generic_snippets,
+    launch_line, render_command, reset_recipes, uses_env_token,
     valid_recipes)
 from ...i18n import translate
 from ...utils.secret_source import (
@@ -34,6 +35,11 @@ def _config_dir():
     return config.CONFIG_DIR
 
 
+def _is_windows() -> bool:
+    import sys
+    return sys.platform == "win32"
+
+
 class ConnectPage(SettingsPage):
     """The **Connect an external agent** box."""
 
@@ -44,6 +50,7 @@ class ConnectPage(SettingsPage):
         self._host_text = ""
         self._port_text = ""
         self._token_text = ""
+        self._allowed_text = ""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._build_agent_group())
@@ -51,11 +58,13 @@ class ConnectPage(SettingsPage):
 
     # ── Server address supplied by the MCP page ─────────────────
 
-    def set_server_fields(self, host_text, port_text, token_text):
+    def set_server_fields(self, host_text, port_text, token_text,
+                          allowed_hosts_text=""):
         """Update the URL/header/config shown from the MCP tab's fields."""
         self._host_text = host_text or ""
         self._port_text = port_text or ""
         self._token_text = token_text or ""
+        self._allowed_text = allowed_hosts_text or ""
         if hasattr(self, "agent_url_edit"):
             self._refresh_agent_box()
 
@@ -63,7 +72,8 @@ class ConnectPage(SettingsPage):
         self._set_agent_recipes(cfg.mcp_agent_recipes)
         self.set_server_fields(
             cfg.mcp_server_host, str(cfg.mcp_server_port),
-            cfg.mcp_server_auth_token or "")
+            cfg.mcp_server_auth_token or "",
+            ", ".join(cfg.mcp_server_allowed_hosts or []))
 
     def _values(self):
         return {"mcp_agent_recipes": self._agent_recipes}
@@ -121,6 +131,15 @@ class ConnectPage(SettingsPage):
         form.addRow(translate("SettingsDialog", "Command:"), self._copy_row(
             self.agent_command_edit, "command"))
 
+        # Shown only for an env_token agent with a cmd:/file: token (#146).
+        # Label and row are hidden together: QFormLayout.setRowVisible is
+        # Qt 6.4+ only, and FreeCAD 1.0 ships PySide2.
+        self.agent_launch_edit = QLineEdit()
+        self.agent_launch_edit.setReadOnly(True)
+        self.agent_launch_label = QLabel(translate("SettingsDialog", "Launch:"))
+        self.agent_launch_row = self._copy_row(self.agent_launch_edit, "launch")
+        form.addRow(self.agent_launch_label, self.agent_launch_row)
+
         self.agent_note_label = QLabel()
         self.agent_note_label.setWordWrap(True)
         self.agent_note_label.setOpenExternalLinks(True)
@@ -141,6 +160,7 @@ class ConnectPage(SettingsPage):
     def _set_agent_recipes(self, recipes):
         """Keep the raw list; show only the usable entries."""
         self._agent_recipes = recipes
+        # None = key not seeded (config failed to load): nothing to warn about.
         self._agent_valid, warnings = valid_recipes(
             [] if recipes is None else recipes)
         for w in warnings:
@@ -162,25 +182,47 @@ class ConnectPage(SettingsPage):
         command (a keyring prompt per keystroke), and the box must never
         show the secret the source exists to hide (#141).
         """
-        field = (self._token_text or "").strip()
+        field = self._token_text.strip()
         kind = secret_source_kind(field)
         return f"<token from {kind}:>" if kind else (field or None)
 
+    def _env_form(self, recipe):
+        """Whether ``recipe``'s command names TOKEN_ENV_VAR instead of the
+        token: its agent expands ${VAR}, and the token is a cmd:/file:
+        source (#146). A literal token renders as before."""
+        return (uses_env_token(recipe) and secret_source_kind(
+            self._token_text) is not None)
+
     def _agent_texts(self, token):
-        """url/header/json/command for ``token``; command "" without a recipe."""
-        host, port = self._parse_server_address(self._host_text, self._port_text)
-        texts = dict(generic_snippets(dialable_url(host, port), token))
+        """url/header/json/command/launch for ``token``; command and
+        launch are "" without a recipe, launch also outside the env form."""
+        host, port = self._parse_server_address(
+            self._host_text, self._port_text)
+        allowed = self._parse_allowed_hosts(
+            self._allowed_text)
+        texts = dict(generic_snippets(
+            dialable_url(host, port, allowed), token))
+        texts["command"] = texts["launch"] = ""
         i = self.agent_combo.currentIndex()
-        texts["command"] = (
-            render_command(self._agent_valid[i], texts["url"], token)
-            if 0 <= i < len(self._agent_valid) else "")
+        if 0 <= i < len(self._agent_valid):
+            recipe = self._agent_valid[i]
+            if self._env_form(recipe):
+                # Neither text holds the token, so Copy never reads it.
+                texts["command"] = render_command(
+                    recipe, texts["url"], TOKEN_ENV_REF)
+                if not _is_windows():
+                    texts["launch"] = launch_line(
+                        recipe, self._token_text) or ""
+            else:
+                texts["command"] = render_command(recipe, texts["url"], token)
         return texts
 
     def _copy_agent_text(self, key):
         """Copy one agent text, reading a file:/cmd: token only if it shows."""
         shown = self._token_shown()
         text = self._agent_texts(shown)[key]
-        if secret_source_kind(self._token_text) and shown in text:
+        if secret_source_kind(self._token_text) \
+                and shown in text:
             try:
                 token = resolve_secret(self._token_text)
             except SecretSourceError as e:
@@ -196,6 +238,10 @@ class ConnectPage(SettingsPage):
         self.agent_url_edit.setText(texts["url"])
         self.agent_header_edit.setText(texts["header"])
         self.agent_json_edit.setPlainText(texts["json"])
+        self.agent_launch_edit.setText(texts["launch"])
+        self.agent_launch_edit.setCursorPosition(0)
+        self.agent_launch_label.setVisible(bool(texts["launch"]))
+        self.agent_launch_row.setVisible(bool(texts["launch"]))
         i = self.agent_combo.currentIndex()
         if not 0 <= i < len(self._agent_valid):
             self.agent_command_edit.setText("")
@@ -207,12 +253,39 @@ class ConnectPage(SettingsPage):
         docs = recipe["docs_url"]
         link = f'<a href="{docs}">{docs}</a>'
         if recipe["tested"]:
-            self.agent_note_label.setText(link)
+            note = link
         else:
-            self.agent_note_label.setText(translate(
+            note = translate(
                 "SettingsDialog",
-                "From that tool's docs, not tested by the maintainer.")
-                + " " + link)
+                "From that tool's docs, not tested by the maintainer.") \
+                + " " + link
+        token_note = self._token_note(recipe)
+        if token_note:
+            note = token_note + "<br>" + note
+        self.agent_note_label.setText(note)
+
+    def _token_note(self, recipe):
+        """Where this agent's config gets the token from, for a cmd:/file:
+        token (#146); "" for a literal one, which works as it always did."""
+        if secret_source_kind(self._token_text) is None:
+            return ""
+        if not uses_env_token(recipe):
+            return translate(
+                "SettingsDialog",
+                "This agent's config will contain the token in plain text.")
+        if _is_windows():
+            return translate(
+                "SettingsDialog",
+                "This agent reads the token from the {var} environment "
+                "variable; set it before starting the agent. Not tested on "
+                "Windows.").format(var=TOKEN_ENV_VAR)
+        return translate(
+            "SettingsDialog",
+            "This agent reads the token from the {var} environment variable. "
+            "Start it with the launch line in a POSIX shell such as bash or "
+            "zsh, e.g. as an alias, a function or a wrapper script (tested on "
+            "Linux only). Commands the agent runs can read the variable "
+            "too.").format(var=TOKEN_ENV_VAR)
 
     def _reset_agent_recipes(self):
         answer = QMessageBox.question(
@@ -242,6 +315,12 @@ class ConnectPage(SettingsPage):
                 self, translate("SettingsDialog", "Reset agent commands"),
                 translate("SettingsDialog", "Previous list saved to:")
                 + f"\n{backup}")
+
+    @staticmethod
+    def _parse_allowed_hosts(hosts_text):
+        """Normalise the allowed-Host-headers field into a list."""
+        return [h.strip() for h in (hosts_text or "").split(",")
+                if h.strip() and h.strip() != "*"]
 
     @staticmethod
     def _parse_server_address(host_text, port_text):

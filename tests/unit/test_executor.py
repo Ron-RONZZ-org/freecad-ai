@@ -279,7 +279,7 @@ class TestSandboxTimeout:
     def test_sandbox_receives_full_configured_timeout(self, configured):
         seen = {}
 
-        def _capture(code, timeout=15, document_path=None):
+        def _capture(code, timeout=15, document_path=None, **_kw):
             seen["timeout"] = timeout
             return True, ""
 
@@ -355,7 +355,7 @@ class TestConfigurableExecutionTimeout:
 
         seen = {}
 
-        def _capture(code, timeout=15, document_path=None):
+        def _capture(code, timeout=15, document_path=None, **_kw):
             seen["timeout"] = timeout
             return True, ""
 
@@ -772,54 +772,37 @@ class TestSandboxDocumentCopy:
     unsaved one included. Skipping it is how generated code that aborts FreeCAD
     reached the live session with no test at all."""
 
-    def test_saved_document_is_copied_from_disk(self, tmp_path):
+    def test_saved_document_is_snapshotted(self, tmp_path):
         source = tmp_path / "part.FCStd"
         source.write_text("<FCStd/>")
         doc = _FakeDocWithSaveCopy(str(source), "part")
-        copy = executor._sandbox_document_copy(doc)
+        copy, sandbox_dir, linked = executor._make_sandbox_copy(doc)
         try:
             assert copy and copy != str(source)
             assert os.path.isfile(copy)
-            with open(copy) as f:
-                assert f.read() == "<FCStd/>"
-            assert doc.saved_paths == []  # the file was copied, not re-saved
+            assert linked == []
+            assert doc.saved_paths == [copy]  # live state written, not re-opened on disk
+            assert doc.FileName == str(source)
         finally:
-            if copy:
-                os.unlink(copy)
+            if sandbox_dir:
+                import shutil
+                shutil.rmtree(sandbox_dir, ignore_errors=True)
 
     def test_unsaved_document_is_written_out(self, tmp_path):
         doc = _FakeDocWithSaveCopy("", "WaterCup")
-        copy = executor._sandbox_document_copy(doc)
+        copy, sandbox_dir, linked = executor._make_sandbox_copy(doc)
         try:
             assert copy and os.path.isfile(copy)
+            assert linked == []
             assert doc.saved_paths == [copy]
             assert doc.FileName == ""
         finally:
-            if copy:
-                os.unlink(copy)
-
-    def test_modified_saved_document_is_written_from_live_state(
-            self, tmp_path, monkeypatch):
-        import sys
-        from types import ModuleType, SimpleNamespace
-
-        source = tmp_path / "part.FCStd"
-        source.write_text("<FCStd/>")
-        doc = _FakeDocWithSaveCopy(str(source), "part")
-        fake_gui = ModuleType("FreeCADGui")
-        fake_gui.getDocument = lambda name: SimpleNamespace(Modified=True)
-        monkeypatch.setitem(sys.modules, "FreeCADGui", fake_gui)
-        copy = executor._sandbox_document_copy(doc)
-        try:
-            assert copy and os.path.isfile(copy)
-            assert doc.saved_paths == [copy]  # saved live state, not disk copy
-            assert doc.FileName == str(source)
-        finally:
-            if copy:
-                os.unlink(copy)
+            if sandbox_dir:
+                import shutil
+                shutil.rmtree(sandbox_dir, ignore_errors=True)
 
     def test_no_document_means_no_copy(self):
-        assert executor._sandbox_document_copy(None) is None
+        assert executor._make_sandbox_copy(None) == (None, None, [])
 
 
 class TestTheSnapshotIsRecordedForRestore:

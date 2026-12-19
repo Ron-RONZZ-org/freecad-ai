@@ -114,7 +114,7 @@ class TestPrecheck:
 class TestRunReplay:
     def test_precheck_failure_executes_nothing(self):
         snippets = replay.collect_snippets(MESSAGES, 3, 0)
-        with patch.object(replay, "_sandbox_document_copy", return_value=None), \
+        with patch.object(replay, "_make_sandbox_copy", return_value=(None, None, [])), \
              patch.object(replay, "precheck",
                           return_value=(False, "Sandbox: code CRASHED FreeCAD")):
             outcome = replay.run_replay(snippets)
@@ -128,7 +128,7 @@ class TestRunReplay:
             ExecutionResult(True, "", "", "a = 1"),
             ExecutionResult(False, "", "boom", "b = 2"),
         ]
-        with patch.object(replay, "_sandbox_document_copy", return_value=None), \
+        with patch.object(replay, "_make_sandbox_copy", return_value=(None, None, [])), \
              patch.object(replay, "precheck", return_value=(True, "")), \
              patch.object(replay, "execute_code",
                           side_effect=results) as execute:
@@ -142,7 +142,7 @@ class TestRunReplay:
     def test_all_successes_are_ok(self):
         snippets = replay.collect_snippets(MESSAGES, 3, 0)
         results = [ExecutionResult(True, "", "", s.code) for s in snippets]
-        with patch.object(replay, "_sandbox_document_copy", return_value=None), \
+        with patch.object(replay, "_make_sandbox_copy", return_value=(None, None, [])), \
              patch.object(replay, "precheck", return_value=(True, "")), \
              patch.object(replay, "execute_code", side_effect=results):
             outcome = replay.run_replay(snippets)
@@ -153,20 +153,25 @@ class TestRunReplay:
     def test_precheck_copy_of_the_current_document_is_removed(self, tmp_path):
         path = tmp_path / "base.FCStd"
         path.write_text("<FCStd/>")
-        with patch.object(replay, "_sandbox_document_copy",
-                          return_value=str(path)), \
+        import shutil
+        sandbox_dir = tmp_path / "sandbox"
+        sandbox_dir.mkdir()
+        copy = sandbox_dir / "base.FCStd"
+        shutil.copy2(path, copy)
+        with patch.object(replay, "_make_sandbox_copy",
+                          return_value=(str(copy), str(sandbox_dir), [])), \
              patch.object(replay, "precheck", return_value=(True, "")), \
              patch.object(replay, "execute_code",
                           return_value=ExecutionResult(True, "", "", "x = 1")):
             replay.run_replay([replay.ReplaySnippet(0, 0, "x = 1")])
-        assert not path.exists()
+        assert not sandbox_dir.exists()
 
     def test_precheck_sees_a_copy_of_the_document_when_one_is_open(self):
-        with patch.object(replay, "_sandbox_document_copy",
-                          return_value="/tmp/base.FCStd"), \
+        with patch.object(replay, "_make_sandbox_copy",
+                          return_value=("/tmp/base.FCStd", "/tmp/fake-dir", [])), \
              patch.object(replay, "precheck",
                           return_value=(True, "")) as check, \
-             patch("os.unlink"):
+             patch("shutil.rmtree"):
             replay.run_replay([replay.ReplaySnippet(0, 0, "x = 1")])
         assert check.call_args.kwargs["document_path"] == "/tmp/base.FCStd"
 

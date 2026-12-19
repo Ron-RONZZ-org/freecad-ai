@@ -7,6 +7,7 @@ Tools are designed to be called by the LLM via structured tool calling.
 import os
 
 from .registry import ToolParam, ToolDefinition, ToolResult
+from .angles import ANGLE_UNIT_PARAM, to_degrees, to_radians
 from ..core.executor import execute_code
 
 
@@ -76,7 +77,20 @@ def _with_sandbox_note(output: str, result) -> str:
 
 
 def _with_undo(label: str, func):
-    """Run func inside a FreeCAD undo transaction. Returns ToolResult."""
+    """Run func inside a FreeCAD undo transaction. Returns ToolResult.
+
+    FreeCAD logs most recompute failures instead of raising, and leaves the
+    failed object Invalid with the reason in its status string (#174, probed
+    on 1.0.1/1.1.4/26.3). So after the recompute:
+
+    - the handler reported failure → undo the step;
+    - an object this step CREATED is Invalid → undo it and say why;
+    - an EXISTING object went Invalid → keep the step (an edit that breaks a
+      dependent is the user's call) and append a warning naming it.
+
+    Objects already Invalid or pending a recompute, and everything that
+    depends on them, are the user's existing problems, never this step's.
+    """
     from ..core.active_document import get_synced_active_document
     doc = get_synced_active_document()
     if not doc:
@@ -86,20 +100,105 @@ def _with_undo(label: str, func):
             error=("No active document — call `create_document` (or `open_document`), "
                    "or open a document in FreeCAD and select its tab."),
         )
-    doc.openTransaction(label)
+    before = {o.Name for o in doc.Objects}
+    excused = _pending_or_broken(doc)
+
+    # abortTransaction is a no-op while UndoMode is 0 (documents made outside
+    # the GUI on 1.0/1.1, or the user's preference), which would leave a
+    # "rolled back" feature in place. Switch it on for this step only.
+    undo_mode = getattr(doc, "UndoMode", 1)
+    if undo_mode == 0:
+        try:
+            doc.UndoMode = 1
+        except Exception:
+            pass
     try:
-        result = func(doc)
-        if not (isinstance(result, ToolResult) and result.data.get("skip_recompute")):
-            doc.recompute()
-        doc.commitTransaction()
-        return result
-    except Exception as e:
+        return _run_step(doc, label, func, before, excused)
+    finally:
+        if undo_mode == 0:
+            try:
+                doc.UndoMode = 0
+            except Exception:
+                pass
+
+
+def _run_step(doc, label, func, before, excused):
+    def rollback():
         try:
             doc.abortTransaction()
             doc.recompute()
         except Exception:
             pass
+
+    doc.openTransaction(label)
+    try:
+        result = func(doc)
+        if not (isinstance(result, ToolResult)
+                and getattr(result, "data", {}).get("skip_recompute")):
+            doc.recompute()
+    except Exception as e:
+        rollback()
         return ToolResult(success=False, output="", error=str(e))
+    if getattr(result, "success", True) is False:
+        rollback()
+        return result
+
+    broken = [o for o in doc.Objects
+              if o.Name not in excused and _state_has(o, "Invalid")]
+    created = [o for o in broken if o.Name not in before and not _constraint_problem(o)]
+    if created:
+        lines = [f"{o.Label} is invalid: {_status_reason(o)}" for o in created]
+        rollback()
+        lines.append("This step's changes were undone.")
+        return ToolResult(success=False, output="", error="\n".join(lines))
+    doc.commitTransaction()
+    existing = [o for o in broken if o.Name in before]
+    if existing and hasattr(result, "output"):
+        result.output += "\nWarning: this step left existing objects invalid:\n" + "\n".join(
+            f"{o.Label} is invalid: {_status_reason(o)}" for o in existing)
+    return result
+
+
+def _pending_or_broken(doc) -> set:
+    """Names of objects already Invalid or Touched, plus their dependents.
+
+    FreeCAD marks only the edited object Touched; a Pad on an edited sketch
+    still reads Up-to-date until the next recompute breaks it.
+    """
+    names = set()
+    for o in doc.Objects:
+        if _state_has(o, "Invalid", "Touched"):
+            names.add(o.Name)
+            try:
+                names.update(d.Name for d in o.InListRecursive)
+            except Exception:
+                pass
+    return names
+
+
+def _constraint_problem(obj) -> bool:
+    """A new sketch whose solver fails: create_sketch/edit_sketch already
+    report it, with the 0-based numbers edit_sketch takes."""
+    if getattr(obj, "TypeId", "") != "Sketcher::SketchObject":
+        return False
+    try:
+        return obj.solve() < 0
+    except Exception:
+        return False
+
+
+def _state_has(obj, *flags) -> bool:
+    try:
+        return any(f in obj.State for f in flags)
+    except Exception:
+        return False
+
+
+def _status_reason(obj) -> str:
+    try:
+        return obj.getStatusString() or "Invalid"
+    except Exception:
+        return "Invalid"
 
 
 def _get_body_plane(body, plane_name: str):
@@ -265,7 +364,7 @@ def _handle_create_primitive(
 
 CREATE_PRIMITIVE = ToolDefinition(
     name="create_primitive",
-    description="Create a PartDesign primitive (Box, Cylinder, Sphere, Cone, Torus) inside a Body. Auto-creates a Body if body_name is not given. Use operation='subtractive' to cut material from an existing body.",
+    description="Create a PartDesign primitive (Box, Cylinder, Sphere, Cone, Torus) inside a Body. Auto-creates a Body if body_name is not given. Use operation='subtractive' to cut material from an existing body. Every primitive added to an existing body must touch or overlap what is already in it; put a separate piece in its own Body (a new body_name). A disconnected solid is either dropped by the next feature or leaves a multi-solid Body, depending on the FreeCAD version.",
     category="modeling",
     parameters=[
         ToolParam("shape_type", "string", "Type of primitive to create",
@@ -311,7 +410,7 @@ def _handle_create_body(
 
 CREATE_BODY = ToolDefinition(
     name="create_body",
-    description="Create a PartDesign Body. Bodies are containers for parametric features (sketches, pads, pockets, fillets, etc). Create a body first, then add sketches to it using body_name parameter.",
+    description="Create a PartDesign Body. Bodies are containers for parametric features (sketches, pads, pockets, fillets, etc). Create a body first, then add sketches to it using body_name parameter. Keep one connected solid per Body: separate pieces go in separate Bodies.",
     category="modeling",
     parameters=[
         ToolParam("label", "string", "Display label for the body", required=False, default="Body"),
@@ -618,6 +717,31 @@ def _read_planar_selection():
 
 # ── create_sketch ───────────────────────────────────────────
 
+def _constraint_value(c) -> str:
+    """A dimension constraint's value as the tools take it: Angle in degrees."""
+    if c.Type == "Angle":
+        return f"{round(to_degrees(c.Value, 'rad'), 6):g}°"
+    return f"{c.Value}"
+
+
+def _constraint_status(sketch, under_hint: str = "") -> str:
+    """' Fully constrained.' / ' Under-constrained (N DOF remaining)…' / ' Over-constrained…'.
+
+    ``sketch.solve()`` returns a status code (0 = solved, negative = conflicting
+    or redundant constraints), not the degrees of freedom; the count is
+    ``sketch.DoF`` (FreeCAD 1.0+).
+    """
+    try:
+        if sketch.solve() < 0:
+            return " Over-constrained — remove conflicting or redundant constraints."
+        dof = sketch.DoF
+    except Exception:
+        return ""
+    if dof > 0:
+        return f" Under-constrained ({dof} DOF remaining){under_hint}."
+    return " Fully constrained."
+
+
 def _handle_create_sketch(
     plane: str = "XY",
     body_name: str = "",
@@ -627,6 +751,7 @@ def _handle_create_sketch(
     offset: float = 0.0,
     support: str = "",
     face: str = "",
+    angle_unit: str = "deg",
 ) -> ToolResult:
     """Create a sketch with geometry and constraints."""
     import FreeCAD as App
@@ -772,8 +897,8 @@ def _handle_create_sketch(
                     cx = geo.get("cx", geo.get("x", 0))
                     cy = geo.get("cy", geo.get("y", 0))
                     r = geo.get("radius", 10)
-                    start_angle = geo.get("start_angle", 0)
-                    end_angle = geo.get("end_angle", 3.14159)
+                    start_angle = to_radians(geo.get("start_angle", 0), angle_unit)
+                    end_angle = to_radians(geo.get("end_angle", 180), angle_unit)
                     sketch.addGeometry(Part.ArcOfCircle(
                         Part.Circle(App.Vector(cx, cy, 0), App.Vector(0, 0, 1), r),
                         start_angle, end_angle))
@@ -866,7 +991,8 @@ def _handle_create_sketch(
                         v = con[key]
                         # Ensure numeric args are ints (geometry/point indices) or float (value)
                         if key == "value":
-                            args.append(float(v))
+                            args.append(to_radians(v, angle_unit) if con_type == "Angle"
+                                        else float(v))
                         elif isinstance(v, float):
                             args.append(int(v))
                         else:
@@ -878,7 +1004,6 @@ def _handle_create_sketch(
 
         # Report all constraints — dimension ones marked as bindable
         constraint_count = sketch.ConstraintCount
-        constraint_status = ""
         _DIMENSION_TYPES = {
             "Distance", "DistanceX", "DistanceY", "Radius", "Angle",
         }
@@ -888,7 +1013,7 @@ def _handle_create_sketch(
                 c = sketch.Constraints[ci]
                 if c.Type in _DIMENSION_TYPES:
                     constraint_details.append(
-                        f"Constraints[{ci}]: {c.Type} = {c.Value}  ← bindable"
+                        f"Constraints[{ci}]: {c.Type} = {_constraint_value(c)}  ← bindable"
                     )
                 else:
                     constraint_details.append(
@@ -897,24 +1022,8 @@ def _handle_create_sketch(
         except Exception:
             pass
 
-        try:
-            if sketch.FullyConstrained:
-                constraint_status = " Fully constrained."
-            else:
-                dof = sketch.solve()
-                if dof > 0:
-                    constraint_status = (
-                        f" Under-constrained ({dof} DOF remaining)"
-                        " — add constraints to fully define the sketch."
-                    )
-                elif dof < 0:
-                    constraint_status = (
-                        " Over-constrained — remove redundant constraints."
-                    )
-                else:
-                    constraint_status = " Fully constrained."
-        except Exception:
-            pass
+        constraint_status = _constraint_status(
+            sketch, " — add constraints to fully define the sketch")
 
         constraint_info = ""
         if constraint_details:
@@ -969,11 +1078,14 @@ CREATE_SKETCH = ToolDefinition(
                   "line: {x1,y1,x2,y2}, "
                   "rectangle: {x,y,width,height}, "
                   "circle: {cx,cy,radius}, "
-                  "arc: {cx,cy,radius,start_angle,end_angle}.",
+                  "arc: {cx,cy,radius,start_angle,end_angle} (angles in degrees, "
+                  "counter-clockwise from +X).",
                   required=False, items={"type": "object"}),
         ToolParam("constraints", "array",
-                  "List of Sketcher constraints. Each has 'type' plus constraint-specific params "
-                  "(e.g. {type:'Distance',object1:'Edge1',value:50}).",
+                  "List of Sketcher constraints. Each has 'type', first (geometry index), "
+                  "optional first_pos/second/second_pos, and value for dimensions "
+                  "(e.g. {type:'Distance', first:0, value:50}; "
+                  "{type:'Angle', first:0, value:30} — Angle values in degrees).",
                   required=False, items={"type": "object"}),
         ToolParam("label", "string", "Display label for the sketch", required=False, default=""),
         ToolParam("offset", "number", "Offset the sketch along the plane normal (e.g. offset=40 on XY places sketch at z=40)", required=False, default=0.0),
@@ -988,6 +1100,7 @@ CREATE_SKETCH = ToolDefinition(
                   "Get face names from list_faces. Requires `support`. The face "
                   "must be planar.",
                   required=False, default=""),
+        ANGLE_UNIT_PARAM,
     ],
     handler=_handle_create_sketch,
 )
@@ -1327,6 +1440,7 @@ def _handle_edit_sketch(
     remove_constraints: list | None = None,
     clear_all: bool = False,
     label: str = "",
+    angle_unit: str = "deg",
 ) -> ToolResult:
     """Add/remove geometry and constraints on an existing sketch."""
     import FreeCAD as App
@@ -1401,8 +1515,8 @@ def _handle_edit_sketch(
                     cx = geo.get("cx", geo.get("x", 0))
                     cy = geo.get("cy", geo.get("y", 0))
                     r = geo.get("radius", 10)
-                    start_angle = geo.get("start_angle", 0)
-                    end_angle = geo.get("end_angle", 3.14159)
+                    start_angle = to_radians(geo.get("start_angle", 0), angle_unit)
+                    end_angle = to_radians(geo.get("end_angle", 180), angle_unit)
                     sketch.addGeometry(Part.ArcOfCircle(
                         Part.Circle(App.Vector(cx, cy, 0), App.Vector(0, 0, 1), r),
                         start_angle, end_angle))
@@ -1485,7 +1599,8 @@ def _handle_edit_sketch(
                     if key in con:
                         v = con[key]
                         if key == "value":
-                            args.append(float(v))
+                            args.append(to_radians(v, angle_unit) if con_type == "Angle"
+                                        else float(v))
                         elif isinstance(v, float):
                             args.append(int(v))
                         else:
@@ -1516,7 +1631,7 @@ def _handle_edit_sketch(
                 c = sketch.Constraints[ci]
                 if c.Type in _DIMENSION_TYPES:
                     constraint_details.append(
-                        f"Constraints[{ci}]: {c.Type} = {c.Value}  <- bindable"
+                        f"Constraints[{ci}]: {c.Type} = {_constraint_value(c)}  <- bindable"
                     )
                 else:
                     constraint_details.append(
@@ -1525,20 +1640,7 @@ def _handle_edit_sketch(
         except Exception:
             pass
 
-        status = ""
-        try:
-            if sketch.FullyConstrained:
-                status = " Fully constrained."
-            else:
-                dof = sketch.solve()
-                if dof > 0:
-                    status = f" Under-constrained ({dof} DOF remaining)."
-                elif dof < 0:
-                    status = " Over-constrained — remove redundant constraints."
-                else:
-                    status = " Fully constrained."
-        except Exception:
-            pass
+        status = _constraint_status(sketch)
 
         warn_info = ""
         if warnings:
@@ -1607,7 +1709,8 @@ EDIT_SKETCH = ToolDefinition(
                   "line: {type:'line',x1,y1,x2,y2}, "
                   "rectangle: {type:'rectangle',x,y,width,height}, "
                   "circle: {type:'circle',cx,cy,radius}, "
-                  "arc: {type:'arc',cx,cy,radius,start_angle,end_angle}, "
+                  "arc: {type:'arc',cx,cy,radius,start_angle,end_angle} (degrees, "
+                  "counter-clockwise from +X), "
                   "polygon: {type:'polygon',points:[[x,y],...]}.",
                   required=False, items={"type": "object"}),
         ToolParam("remove_geometries", "array",
@@ -1622,12 +1725,14 @@ EDIT_SKETCH = ToolDefinition(
                   "{type:'Horizontal', first:0}, "
                   "{type:'Coincident', first:0, first_pos:2, second:1, second_pos:1}, "
                   "{type:'Distance', first:0, value:25.0}, "
+                  "{type:'Angle', first:0, value:30} (Angle values in degrees), "
                   "{type:'DistanceX', first:0, first_pos:1, second:0, second_pos:2, value:40, expression:'Vars.width'}.",
                   required=False, items={"type": "object"}),
         ToolParam("remove_constraints", "array",
                   "Constraint indices to remove (0-based, highest-first).",
                   required=False, items={"type": "integer"}),
         ToolParam("label", "string", "New label for the sketch", required=False, default=""),
+        ANGLE_UNIT_PARAM,
     ],
     handler=_handle_edit_sketch,
 )
@@ -1797,6 +1902,160 @@ POCKET_SKETCH = ToolDefinition(
 )
 
 
+# ── create_hole ────────────────────────────────────────────
+
+_HOLE_HEADS = {"none": "None", "countersink": "Countersink", "counterbore": "Counterbore"}
+
+
+def _handle_create_hole(
+    sketch_name: str,
+    diameter: float,
+    depth: float = 0.0,
+    head: str = "none",
+    head_diameter: float = 0.0,
+    head_depth: float = 0.0,
+    countersink_angle: float = 90.0,
+    drill_point: str = "angled",
+    body_name: str = "",
+    label: str = "",
+    angle_unit: str = "deg",
+) -> ToolResult:
+    """Drill a PartDesign::Hole at every circle of a sketch (#184)."""
+    head_key = str(head or "none").lower()
+    if head_key not in _HOLE_HEADS:
+        return ToolResult(success=False, output="",
+                          error=f"head must be one of {', '.join(_HOLE_HEADS)}, not {head!r}")
+    if drill_point not in ("angled", "flat"):
+        return ToolResult(success=False, output="",
+                          error=f"drill_point must be 'angled' or 'flat', not {drill_point!r}")
+    if not diameter or diameter <= 0:
+        return ToolResult(success=False, output="", error="diameter must be greater than 0")
+    if head_key != "none":
+        if not head_diameter or head_diameter <= 0:
+            return ToolResult(success=False, output="",
+                              error=f"a {head_key} needs head_diameter (mm)")
+        if head_diameter <= diameter:
+            return ToolResult(success=False, output="",
+                              error=f"head_diameter ({head_diameter}) must be larger than "
+                                    f"the hole diameter ({diameter})")
+        if head_key == "counterbore" and (not head_depth or head_depth <= 0):
+            return ToolResult(success=False, output="", error="a counterbore needs head_depth (mm)")
+    try:
+        angle = to_degrees(countersink_angle, angle_unit)
+    except ValueError as e:
+        return ToolResult(success=False, output="", error=str(e))
+
+    def do(doc):
+        sketch = _get_object(doc, sketch_name)
+        if not sketch:
+            hint = _suggest_similar(doc, sketch_name, "Sketcher")
+            return ToolResult(success=False, output="", error=f"Sketch '{sketch_name}' not found.{hint}")
+        circles = sum(1 for g in sketch.Geometry
+                      if g.__class__.__name__ == "Circle"
+                      and not getattr(g, "Construction", False))
+        if not circles:
+            return ToolResult(success=False, output="",
+                              error=f"Sketch '{sketch.Label}' has no circles: a hole is drilled "
+                                    "at the centre of every circle in the sketch")
+        if body_name:
+            body = _get_object(doc, body_name)
+            if not body:
+                hint = _suggest_similar(doc, body_name, "Body")
+                return ToolResult(success=False, output="", error=f"Body '{body_name}' not found.{hint}")
+        else:
+            body = _find_body_for(doc, sketch)
+        if not body:
+            return ToolResult(success=False, output="",
+                              error=f"No PartDesign body found for sketch '{sketch_name}'")
+
+        hole = body.newObject("PartDesign::Hole", label or "Hole")
+        hole.Profile = sketch
+        hole.Diameter = diameter
+        if depth and depth > 0:
+            hole.DepthType = "Dimension"
+            hole.Depth = depth
+        else:
+            hole.DepthType = "ThroughAll"
+        hole.DrillPoint = "Angled" if drill_point == "angled" else "Flat"
+        hole.HoleCutType = _HOLE_HEADS[head_key]
+        if head_key != "none":
+            hole.HoleCutDiameter = head_diameter
+        if head_key == "counterbore":
+            hole.HoleCutDepth = head_depth
+        if head_key == "countersink":
+            hole.HoleCutCountersinkAngle = angle
+
+        # Drill into the material whichever side of the face the sketch's
+        # normal points to, like pocket_sketch.
+        vol_before = body.Shape.Volume if body.Shape and not body.Shape.isNull() else 0
+        removed = {}
+        for rev in (False, True):
+            hole.Reversed = rev
+            doc.recompute()
+            ok = hole.Shape and not hole.Shape.isNull() and hole.Shape.isValid()
+            removed[rev] = (vol_before - body.Shape.Volume) if ok else 0
+        hole.Reversed = removed[True] > removed[False] + 1e-6
+        doc.recompute()
+        if max(removed.values()) <= 1e-6:
+            return ToolResult(success=False, output="",
+                              error=f"The hole from '{sketch.Label}' removes no material: "
+                                    "is the sketch on a face of the solid?")
+        sketch.Visibility = False
+
+        what = f"Ø{diameter:g} " + (f"{depth:g} mm deep" if depth and depth > 0 else "through all")
+        if head_key == "countersink":
+            what += f", countersink Ø{head_diameter:g} × {angle:g}°"
+        elif head_key == "counterbore":
+            what += f", counterbore Ø{head_diameter:g} × {head_depth:g} mm"
+        return ToolResult(
+            success=True,
+            output=(f"Created hole '{hole.Name}': {circles} hole{'s' if circles != 1 else ''} "
+                    f"at the circles of '{sketch.Label}', {what}"),
+            data={"name": hole.Name, "label": hole.Label, "holes": circles,
+                  "body_name": body.Name},
+        )
+
+    return _with_undo("Create Hole", do)
+
+
+CREATE_HOLE = ToolDefinition(
+    name="create_hole",
+    description=(
+        "Drill holes with PartDesign::Hole at the centre of every circle in a sketch, "
+        "optionally with a countersink or counterbore for screw heads. The circles' "
+        "size doesn't matter, only their centres. Put the sketch on the face the holes "
+        "start from (create_sketch with support/face); the drilling direction is "
+        "detected. Prefer this over subtracting cylinders or cones: the result stays "
+        "one editable Hole feature."
+    ),
+    category="modeling",
+    parameters=[
+        ToolParam("sketch_name", "string", "Sketch whose circles mark the hole centres"),
+        ToolParam("diameter", "number", "Hole diameter in mm"),
+        ToolParam("depth", "number", "Hole depth in mm; omit or 0 to drill through all",
+                  required=False, default=0.0),
+        ToolParam("head", "string", "Recess for a screw head", required=False,
+                  default="none", enum=["none", "countersink", "counterbore"]),
+        ToolParam("head_diameter", "number",
+                  "Outer diameter of the countersink or counterbore in mm (required with head)",
+                  required=False, default=0.0),
+        ToolParam("head_depth", "number", "Counterbore depth in mm (required for counterbore)",
+                  required=False, default=0.0),
+        ToolParam("countersink_angle", "number",
+                  "Countersink angle (90 for metric countersunk screws)",
+                  required=False, default=90.0),
+        ToolParam("drill_point", "string", "End of a blind hole", required=False,
+                  default="angled", enum=["angled", "flat"]),
+        ToolParam("body_name", "string", "Explicit body name (default: the sketch's body)",
+                  required=False, default=""),
+        ToolParam("label", "string", "Display label for the hole feature",
+                  required=False, default=""),
+        ANGLE_UNIT_PARAM,
+    ],
+    handler=_handle_create_hole,
+)
+
+
 # ── revolve_sketch ──────────────────────────────────────────
 
 def _handle_revolve_sketch(
@@ -1806,8 +2065,13 @@ def _handle_revolve_sketch(
     subtractive: bool = False,
     body_name: str = "",
     label: str = "",
+    angle_unit: str = "deg",
 ) -> ToolResult:
     """Revolve a sketch around an axis (Revolution or Groove)."""
+    try:
+        angle = to_degrees(angle, angle_unit)
+    except ValueError as e:
+        return ToolResult(success=False, output="", error=str(e))
 
     def do(doc):
         sketch = _get_object(doc, sketch_name)
@@ -1866,6 +2130,7 @@ REVOLVE_SKETCH = ToolDefinition(
         ToolParam("body_name", "string", "Explicit body name (use when multiple bodies exist)",
                   required=False, default=""),
         ToolParam("label", "string", "Display label for the feature", required=False, default=""),
+        ANGLE_UNIT_PARAM,
     ],
     handler=_handle_revolve_sketch,
 )
@@ -2157,9 +2422,14 @@ def _handle_transform_object(
     rotate_axis_z: float = 1.0,
     rotate_angle: float = 0.0,
     relative: bool = True,
+    angle_unit: str = "deg",
 ) -> ToolResult:
     """Move and/or rotate an object, relative to its current placement by default."""
     import FreeCAD as App
+    try:
+        rotate_angle = to_degrees(rotate_angle, angle_unit)
+    except ValueError as e:
+        return ToolResult(success=False, output="", error=str(e))
 
     def do(doc):
         obj = _get_object(doc, object_name)
@@ -2220,6 +2490,7 @@ TRANSFORM_OBJECT = ToolDefinition(
         ToolParam("rotate_angle", "number", "Rotation angle in degrees", required=False, default=0.0),
         ToolParam("relative", "boolean", "Apply relative to the current placement "
                   "(default). False = absolute overwrite.", required=False, default=True),
+        ANGLE_UNIT_PARAM,
     ],
     handler=_handle_transform_object,
 )
@@ -2240,8 +2511,13 @@ def _handle_duplicate_object(
     rotate_axis_z: float = 1.0,
     rotate_angle: float = 0.0,
     label: str = "",
+    angle_unit: str = "deg",
 ) -> ToolResult:
     """Duplicate an object (independent parametric copy), optionally offsetting it."""
+    try:
+        rotate_angle = to_degrees(rotate_angle, angle_unit)
+    except ValueError as e:
+        return ToolResult(success=False, output="", error=str(e))
 
     def do(doc):
         obj = _get_object(doc, object_name)
@@ -2307,6 +2583,7 @@ DUPLICATE_OBJECT = ToolDefinition(
         ToolParam("rotate_axis_z", "number", "Rotation axis Z component", required=False, default=1.0),
         ToolParam("rotate_angle", "number", "Rotation angle for the copy in degrees", required=False, default=0.0),
         ToolParam("label", "string", "Label for the copy (default '<original>_Copy')", required=False, default=""),
+        ANGLE_UNIT_PARAM,
     ],
     handler=_handle_duplicate_object,
 )
@@ -3190,6 +3467,32 @@ def _gui_modified(doc):
         return None
 
 
+def _linked_from(docs) -> dict:
+    """Map document name -> names of the open documents that link to it.
+
+    A linked document (e.g. a shared survey file) is a document in its own
+    right, but it only exists because another one pulls it in. Knowing that
+    explains why it is there.
+
+    Only direct links count: getDependentDocuments() is transitive (A -> B -> C
+    lists C for A), so the links are read from each object's OutList instead.
+    """
+    result = {d.Name: [] for d in docs}
+    for owner in docs:
+        try:
+            targets = {
+                o.Document.Name
+                for obj in owner.Objects for o in obj.OutList
+                if o.Document is not owner
+            }
+        except Exception:
+            continue
+        for name in sorted(targets):
+            if name in result:
+                result[name].append(owner.Name)
+    return result
+
+
 def _handle_list_documents() -> ToolResult:
     """List all open FreeCAD documents."""
     import FreeCAD as App
@@ -3206,6 +3509,7 @@ def _handle_list_documents() -> ToolResult:
     def _is_modified(doc) -> bool:
         return bool(_gui_modified(doc))
 
+    linked_from = _linked_from(docs)
     lines = [f"## Open Documents ({len(docs)})"]
     doc_data = []
     for doc in docs:
@@ -3214,9 +3518,16 @@ def _handle_list_documents() -> ToolResult:
         is_modified = _is_modified(doc)
         modified = " *" if is_modified else ""
         path = doc.FileName or "(unsaved)"
+        owners = linked_from.get(doc.Name, [])
+        linked = f" — linked from {', '.join(owners)}" if owners else ""
+        # FreeCAD can load a linked document partially: only the objects the
+        # link needs, so Objects/getObject() miss everything else in the file.
+        partial = bool(getattr(doc, "Partial", False))
+        if partial:
+            linked += " — PARTIALLY LOADED (only linked objects present)"
         lines.append(
             f"- **{doc.Name}**{marker}{modified} — "
-            f"{obj_count} objects — {path}"
+            f"{obj_count} objects — {path}{linked}"
         )
         doc_data.append({
             "name": doc.Name,
@@ -3225,6 +3536,8 @@ def _handle_list_documents() -> ToolResult:
             "object_count": obj_count,
             "modified": is_modified,
             "path": doc.FileName,
+            "linked_from": owners,
+            "partial": partial,
         })
 
     return ToolResult(success=True, output="\n".join(lines),
@@ -4079,19 +4392,27 @@ def _handle_execute_code(code: str) -> ToolResult:
     from ..core.active_document import resolve_active_document
     from ..core.dangerous_mode import get_dangerous_mode
 
+    before = resolve_active_document()
     result = execute_code(code, skip_safety=get_dangerous_mode().active,
                           wait_hook=_pump_ui_events)
+    doc = resolve_active_document()
+    # Code can open, create or switch documents; the next tools follow the
+    # active one, so say so (#183).
+    changed = ""
+    if doc is not before and doc is not None:
+        changed = (f"\nActive document changed: '{before.Label if before else 'none'}' → "
+                   f"'{doc.Label}'. The next tools act on '{doc.Label}'.")
     if result.success:
         output = result.stdout.strip() if result.stdout.strip() else "Code executed successfully"
         output = _with_sandbox_note(output, result)
-        doc = resolve_active_document()
         data = {"stdout": result.stdout}
         data.update(_execution_result_data(result))
         if doc:
             data["document"] = doc.Name
-        return ToolResult(success=True, output=output, data=data)
+        return ToolResult(success=True, output=output + changed, data=data)
     else:
-        return ToolResult(success=False, output=result.stdout, error=result.stderr,
+        return ToolResult(success=False, output=result.stdout + changed,
+                          error=result.stderr,
                           data=_execution_result_data(result))
 
 
@@ -5160,8 +5481,13 @@ def _handle_polar_pattern(
     angle: float = 360.0,
     occurrences: int = 2,
     label: str = "",
+    angle_unit: str = "deg",
 ) -> ToolResult:
     """Create a PartDesign::PolarPattern repeating a feature around an axis."""
+    try:
+        angle = to_degrees(angle, angle_unit)
+    except ValueError as e:
+        return ToolResult(success=False, output="", error=str(e))
 
     def do(doc):
         feature = _get_object(doc, feature_name)
@@ -5219,6 +5545,7 @@ POLAR_PATTERN = ToolDefinition(
         ToolParam("angle", "number", "Total angular span in degrees (360 = full circle)", required=False, default=360.0),
         ToolParam("occurrences", "integer", "Number of occurrences (including the original)"),
         ToolParam("label", "string", "Display label for the pattern", required=False, default=""),
+        ANGLE_UNIT_PARAM,
     ],
     handler=_handle_polar_pattern,
 )
@@ -5396,6 +5723,7 @@ def _handle_multi_transform(
     label: str = "",
     # Backward compat: old callers may pass feature_name as str
     feature_name: str = None,
+    angle_unit: str = "deg",
 ) -> ToolResult:
     """Chain multiple transformation steps (linear, polar, mirror) into one MultiTransform feature."""
 
@@ -5503,7 +5831,7 @@ def _handle_multi_transform(
                             return ToolResult(success=False, output="", error=f"Step {i}: reference '{parts[0]}' not found")
                     else:
                         return ToolResult(success=False, output="", error=f"Step {i}: invalid axis '{axis}'")
-                sub.Angle = step.get("angle", 360.0)
+                sub.Angle = to_degrees(step.get("angle", 360.0), angle_unit)
                 sub.Occurrences = step.get("occurrences", 2)
                 sub_features.append(sub)
                 descriptions.append(f"polar({axis_upper}, {sub.Angle}°, {sub.Occurrences}x)")
@@ -5589,6 +5917,7 @@ MULTI_TRANSFORM = ToolDefinition(
                       "required": ["type"],
                   }),
         ToolParam("label", "string", "Display label for the MultiTransform", required=False, default=""),
+        ANGLE_UNIT_PARAM,
     ],
     handler=_handle_multi_transform,
 )
@@ -5648,6 +5977,16 @@ SELECT_GEOMETRY = ToolDefinition(
 
 # ── capture_viewport ───────────────────────────────────────
 
+def _visible_document():
+    """The document whose 3D view the viewport tools act on, or None."""
+    try:
+        import FreeCADGui as Gui
+        gdoc = Gui.ActiveDocument
+        return gdoc.Document if gdoc is not None else None
+    except Exception:
+        return None
+
+
 def _handle_capture_viewport(
     filepath: str,
     width: int = 800,
@@ -5667,10 +6006,13 @@ def _handle_capture_viewport(
     except Exception as e:
         return ToolResult(success=False, output="", error=f"Failed to write file: {e}")
 
+    doc = _visible_document()
     return ToolResult(
         success=True,
-        output=f"Screenshot saved to {filepath} ({width}x{height}, background={background})",
-        data={"filepath": filepath, "width": width, "height": height},
+        output=(f"Screenshot of '{doc.Label if doc else '?'}' saved to {filepath} "
+                f"({width}x{height}, background={background})"),
+        data={"filepath": filepath, "width": width, "height": height,
+              "document": doc.Name if doc else None},
         images=[{"mimeType": "image/png", "data": image_to_base64_png(img_bytes)}],
     )
 
@@ -5737,7 +6079,8 @@ def _handle_set_view(
     except Exception as e:
         return ToolResult(success=False, output="", error=f"Set view failed: {e}")
 
-    parts = [f"Set view to {orientation}"]
+    doc = Gui.ActiveDocument.Document
+    parts = [f"Set view to {orientation} in '{doc.Label}'"]
     if fit_all:
         parts.append("fit all")
     if projection:
@@ -5745,7 +6088,8 @@ def _handle_set_view(
     return ToolResult(
         success=True,
         output=", ".join(parts),
-        data={"orientation": orientation, "fit_all": fit_all, "projection": projection},
+        data={"orientation": orientation, "fit_all": fit_all, "projection": projection,
+              "document": doc.Name},
     )
 
 
@@ -5773,10 +6117,12 @@ SET_VIEW = ToolDefinition(
 
 def _handle_zoom_object(object_name: str) -> ToolResult:
     """Zoom the viewport to focus on a specific object."""
-    import FreeCAD as App
     import FreeCADGui as Gui
+    from ..core.active_document import get_synced_active_document
 
-    doc = App.ActiveDocument
+    # The visible document, like every other tool (App.ActiveDocument can
+    # point elsewhere, #183).
+    doc = get_synced_active_document()
     if not doc:
         return ToolResult(success=False, output="", error="No active document")
 
@@ -5797,8 +6143,8 @@ def _handle_zoom_object(object_name: str) -> ToolResult:
 
     return ToolResult(
         success=True,
-        output=f"Zoomed to object '{obj.Label}'",
-        data={"object_name": obj.Name, "label": obj.Label},
+        output=f"Zoomed to object '{obj.Label}' in '{doc.Label}'",
+        data={"object_name": obj.Name, "label": obj.Label, "document": doc.Name},
     )
 
 
@@ -6412,6 +6758,7 @@ ALL_TOOLS = [
     EDIT_SKETCH,
     PAD_SKETCH,
     POCKET_SKETCH,
+    CREATE_HOLE,
     REVOLVE_SKETCH,
     LOFT_SKETCHES,
     SWEEP_SKETCH,

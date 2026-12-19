@@ -128,6 +128,15 @@ def test_url_follows_port_field(page):
     assert page.agent_url_edit.text() == "http://127.0.0.1:31000/mcp"
 
 
+def test_wildcard_url_follows_allowed_hosts_field(page):
+    # A 0.0.0.0 bind is for agents elsewhere: show a name they can dial (#190).
+    page.load(_agent_cfg())
+    page.mcp_server_host_edit.setText("0.0.0.0")
+    assert page.agent_url_edit.text() == "http://127.0.0.1:30000/mcp"
+    page.mcp_server_allowed_hosts_edit.setText("localhost, 192.168.1.50")
+    assert page.agent_url_edit.text() == "http://192.168.1.50:30000/mcp"
+
+
 def test_command_shows_token(page):
     page.load(_agent_cfg())
     page.agent_combo.setCurrentIndex(page.agent_combo.findText("Claude Code"))
@@ -241,8 +250,8 @@ def test_typing_a_cmd_token_runs_nothing(page, run_counter):
 
 @posix
 def test_copy_resolves_the_token(page, qapp):
-    page.load(_agent_cfg())
-    page.agent_combo.setCurrentIndex(page.agent_combo.findText("Claude Code"))
+    # An agent without env_token (#146) still gets the literal token.
+    page.load(_agent_cfg([UNTESTED]))
     page.mcp_server_auth_token_edit.setText("cmd:printf s3cret")
     page._copy_agent_text("command")
     copied = qapp.clipboard().text()
@@ -270,6 +279,79 @@ def test_literal_token_copy_unchanged(page, qapp):
     assert qapp.clipboard().text() == "http://127.0.0.1:30000/mcp"
 
 
+def _pick(page, name):
+    page.agent_combo.setCurrentIndex(page.agent_combo.findText(name))
+
+
+@posix
+def test_cmd_source_claude_command_uses_env_ref(page, qapp, run_counter):
+    page.load(_agent_cfg())
+    _pick(page, "Claude Code")
+    page.mcp_server_auth_token_edit.setText("cmd:printf s3cret")
+    assert page.agent_command_edit.text().endswith(
+        "-H 'Authorization: Bearer ${FREECAD_MCP_TOKEN}'")
+    page._copy_agent_text("command")
+    assert "s3cret" not in qapp.clipboard().text()
+    assert run_counter == []
+
+
+@posix
+def test_launch_row_shows_and_copies(page, qapp, run_counter):
+    page.load(_agent_cfg())
+    _pick(page, "Claude Code")
+    page.mcp_server_auth_token_edit.setText("cmd:printf s3cret")
+    assert not page.agent_launch_row.isHidden()
+    assert not page.agent_launch_label.isHidden()
+    assert page.agent_launch_edit.text() == \
+        'FREECAD_MCP_TOKEN="$(printf s3cret)" claude'
+    page._copy_agent_text("launch")
+    assert qapp.clipboard().text() == page.agent_launch_edit.text()
+    assert run_counter == []
+    assert "commands the agent runs" in page.agent_note_label.text().lower()
+
+
+@posix
+def test_launch_note_gives_only_advice_that_works(page):
+    """Review: a .desktop Exec= line runs no shell, so the launch line
+    fails there; and the launch line is tested on Linux only."""
+    page.load(_agent_cfg())
+    _pick(page, "Claude Code")
+    page.mcp_server_auth_token_edit.setText("cmd:printf s3cret")
+    note = page.agent_note_label.text()
+    assert ".desktop" not in note and "Exec=" not in note
+    assert "Linux only" in note
+
+
+def test_literal_token_hides_launch_row(page):
+    page.load(_agent_cfg())
+    _pick(page, "Claude Code")
+    assert page.agent_launch_row.isHidden()
+    assert page.agent_launch_label.isHidden()
+    assert page.agent_command_edit.text().endswith(
+        "-H 'Authorization: Bearer tok'")
+
+
+@posix
+def test_switching_agent_toggles_launch_row(page):
+    page.load(_agent_cfg())
+    page.mcp_server_auth_token_edit.setText("cmd:printf s3cret")
+    _pick(page, "Gemini CLI")
+    assert page.agent_launch_row.isHidden()
+    assert "plain text" in page.agent_note_label.text()
+    _pick(page, "Claude Code")
+    assert not page.agent_launch_row.isHidden()
+
+
+def test_windows_has_no_launch_line(page, monkeypatch):
+    from freecad_ai.ui.settings_pages import mcp_page
+    monkeypatch.setattr(mcp_page, "_is_windows", lambda: True)
+    page.load(_agent_cfg())
+    _pick(page, "Claude Code")
+    page.mcp_server_auth_token_edit.setText("cmd:x")
+    assert page.agent_launch_row.isHidden()
+    assert "FREECAD_MCP_TOKEN" in page.agent_note_label.text()
+
+
 def test_generate_asks_before_replacing_a_source(page, monkeypatch):
     from freecad_ai.ui.settings_pages import mcp_page
     page.load(_cfg())
@@ -293,3 +375,27 @@ def test_generate_on_literal_does_not_ask(page, monkeypatch):
     page.load(_cfg())
     page._generate_mcp_auth_token()
     assert asked == [] and page.mcp_server_auth_token_edit.text() != "tok"
+
+
+def test_broken_ip_in_allowed_hosts_shows_a_warning(page):
+    # A dot typed for a comma made one bogus entry out of two IPs (#189).
+    page.load(_agent_cfg())
+    page.show()
+    assert not page.mcp_server_allowed_hosts_warning.isVisible()
+    page.mcp_server_allowed_hosts_edit.setText("192.168.68.75.192.168.68.52")
+    assert page.mcp_server_allowed_hosts_warning.isVisible()
+    assert "192.168.68.75.192.168.68.52" in \
+        page.mcp_server_allowed_hosts_warning.text()
+    page.mcp_server_allowed_hosts_edit.setText("192.168.68.75, 192.168.68.52")
+    assert not page.mcp_server_allowed_hosts_warning.isVisible()
+    page.hide()
+
+
+@pytest.mark.parametrize("entry,bad", [
+    ("192.168.1.50", False), ("freecad-pc.local", False), ("fd00::5", False),
+    ("localhost", False), ("192.168.1", True), ("192.168.1.256", True),
+    ("1.2.3.4.5", True), ("*", True),
+])
+def test_bad_host_entries(entry, bad):
+    from freecad_ai.ui.settings_pages.mcp_page import bad_host_entries
+    assert bad_host_entries([entry]) == ([entry] if bad else [])

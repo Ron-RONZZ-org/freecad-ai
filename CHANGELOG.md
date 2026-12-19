@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.36.1-alpha] - 2026-12-19
+
+A patch release for the built-in MCP server and for running FreeCAD 1.0.x
+next to 1.1 or later.
+
+**Behaviour change:** a filled-in **Allowed Host headers** list now adds to the
+loopback names and the Server host instead of replacing them. A setup that
+works today keeps working; it can only accept more of this machine's own names.
+
+### Fixed
+
+- **Allowed Host headers add to the defaults instead of replacing them (#189).**
+  Filling in the list used to drop the loopback names and the **Server host**
+  itself from what the server accepts: bound to `192.168.1.50` with only a
+  hostname listed, an agent dialling `192.168.1.50` got `403`. Both are now
+  always accepted, and the list adds the other names agents dial. With
+  `0.0.0.0` the list still has to name every address agents use.
+- **A refused request now says why in the Report view (#189).** A `403` for an
+  unknown `Host` header was silent in FreeCAD. The first one per value now logs
+  the `Host` that arrived and the list it was compared with, so a typo such as
+  a dot instead of a comma between two addresses shows at once.
+- **Settings warn about allowed-host entries that can never match (#189).** A
+  red line under the field names entries like `192.168.1.75.192.168.1.50` or
+  `*`; its tooltip says to list this machine's addresses, not the agents'.
+- **The connect box shows an address other machines can dial (#190).** With
+  **Server host** `0.0.0.0`, AI Settings → MCP Servers → Connect an external
+  agent showed `http://127.0.0.1:PORT/mcp`, which works only on the FreeCAD
+  machine itself, while `0.0.0.0` exists for agents on other machines. The URL,
+  and every snippet built from it, now uses the first **Allowed Host headers**
+  entry that isn't a loopback name. With only loopback names or an empty list,
+  it still shows `127.0.0.1` (`[::1]` for `::`). A concrete Server host such
+  as a LAN IP is shown as before.
+- **FreeCAD 1.0.x keeps its settings when you also run 1.1 or later (#191).**
+  FreeCAD 1.0.x keeps the workbench's settings in `~/.config/FreeCAD/FreeCADAI/`,
+  the folder that FreeCAD AI before v0.13 used. Every start of FreeCAD 1.1 or
+  later took that folder for an old leftover: the first one moved it into its
+  own settings folder, later ones renamed it to
+  `FreeCADAI.duplicate-cleanup-<number>`, so 1.0.x started with empty
+  settings each time and the renamed folders piled up. A folder that a FreeCAD
+  version is using is now left alone; a first start of 1.1 or later copies its
+  settings instead of moving them. Nothing was deleted before: earlier
+  settings are in the `.duplicate-cleanup` folders next to it.
+
+## [0.36.0-alpha] - 2026-12-19
+
 ### Added
 
 - **`list_properties` query tool.** Lists an object's Data and View (GUI)
@@ -98,6 +143,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   stale. The index is built on first use (~7k entries, a few seconds) and
   cached for the session.
 
+- **`create_hole`: holes with countersink or counterbore (#184).** Drills a
+  PartDesign Hole at the centre of every circle in a sketch: through all or
+  to a depth, flat or angled end, with an optional countersink (diameter,
+  angle) or counterbore (diameter, depth) for screw heads. The drilling
+  direction is detected, like `pocket_sketch`. Until now an agent had to
+  subtract cylinders and cones, which leaves no editable hole feature. The
+  hole rule in the Act prompt names it.
+- **`import_file`: STEP, IGES, BREP, STL, OBJ, DXF and SVG in (#184).** The
+  counterpart of `export_model`; the importer is picked by extension. STEP
+  keeps the file's names and assembly structure; STL/OBJ arrive as meshes,
+  and the result says a mesh is not a solid. A DXF or SVG drawing can become
+  one sketch (`mode: "sketch"`), placed in a Body on its XY/XZ/YZ plane when
+  `body_name` is given. In the GUI, FreeCAD's DXF importer opens an options
+  dialog that would block the call until someone clicks it: it is switched
+  off for the import and the user's setting restored. The active document
+  stays the same, and the result lists what arrived and its size
+  (`2 solids, 1125.66 mm³ (42 x 12 x 10 mm)`, `4 lines, 1 circle (60 x 30 mm)`).
+- **Angles in degrees or radians, in every tool** (`freecad_ai/tools/angles.py`).
+  A plain number is in degrees. The tools that take angles
+  (`create_sketch`, `edit_sketch`, `revolve_sketch`, `transform_object`,
+  `duplicate_object`, `polar_pattern`, `multi_transform`, `create_hole`) accept
+  `angle_unit: "rad"` to switch the whole call to radians, and an angle given
+  as a string with its own unit (`"90 deg"`, `"90°"`, `"1.5708 rad"`) always
+  uses that unit. An angle that can't be read fails the call with a message
+  instead of building something else.
+- **New skill `partdesign-modeling`** (`skills/partdesign-modeling/SKILL.md`).
+  Modeling practice for parametric PartDesign models: a meaningful origin, named
+  parameters in a VarSet, fully constrained sketches. The model loads it when the
+  user asks for an editable model, or call it with `/partdesign-modeling`.
+  `create_primitive` and `create_body` now tell the model to keep one connected
+  solid per Body: FreeCAD 1.0.x silently drops a disconnected solid at the next
+  feature, 1.1+ keeps a multi-solid Body, and neither flags it.
+  ([#163](https://github.com/ghbalf/freecad-ai/pull/163); thanks @s-light)
+- **`list_documents` shows which document links to which** (`freecad_ai/tools/freecad_tools.py`).
+  Each document lists the open documents that link into it directly
+  ("linked from A, B"), and a document FreeCAD loaded only partially, because it
+  was reached through a link, is marked as partial. Direct links are read from each
+  object's `OutList`, because `getDependentDocuments()` also lists indirect ones.
+  ([#167](https://github.com/ghbalf/freecad-ai/pull/167); thanks @s-light)
+- **The chat names the context your local server actually loaded (#158).**
+  Ollama, llama.cpp, LM Studio and vLLM report the context they run a model
+  with, which is often much smaller than the model can do (Ollama's default
+  is a few thousand tokens). When that is less than the system prompt and
+  tool definitions need, or less than the profile's "Compact above"
+  setting, a note in the chat says so and how to raise it on each server.
+  Asked only for the Ollama and Custom providers, never for cloud
+  providers; a model the server hasn't loaded yet is asked about again
+  before the next request. Informational only: nothing is blocked or
+  changed. Tested against Ollama 0.40, llama.cpp b13119, LM Studio
+  (llmster 0.1.5) and vLLM 0.35.0 on Linux.
+- **External agents read a keyring or file token from an environment variable
+  (#146).** When the MCP server's bearer token is a `cmd:` or `file:` source,
+  the Claude Code command in "Connect an external agent" now stores
+  `Authorization: Bearer ${FREECAD_MCP_TOKEN}` instead of the token itself,
+  so `~/.claude.json` holds no plain-text copy. A new Launch line, e.g.
+  `FREECAD_MCP_TOKEN="$(secret-tool lookup …)" claude`, sets the variable
+  when you start the agent; use it in a POSIX shell such as bash or zsh, as
+  an alias, a function or a wrapper script (tested on Linux only). Commands
+  the agent runs can read the variable too. Gemini CLI and
+  Qwen Code still get the literal token, and the box says so. For Codex, add
+  `bearer_token_env_var = "FREECAD_MCP_TOKEN"` to the server's entry in
+  `~/.codex/config.toml`. An unedited Claude Code entry is updated
+  automatically; an edited one gets the new form from "Reset to defaults".
+  A literal token works exactly as before.
 - **Warning when the prompt and tools alone don't fit (#158).** The system
   prompt and tool definitions go out with every request (about 16,600
   tokens in Act mode with all built-in tools). When they exceed the
@@ -152,6 +261,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Max Output Tokens settings note.** The Behavior page explains that
   thinking-mode reasoning tokens count toward the total max-token limit.
 
+- **Arc angles and sketch `Angle` constraints are now in degrees.** Until now
+  `start_angle`/`end_angle` of an arc and the `value` of an `Angle` constraint
+  in `create_sketch` and `edit_sketch` went to FreeCAD unconverted, which
+  means radians, while every other angle in the tools was in degrees and the
+  descriptions named no unit. A caller that sends radians gets a different
+  shape now, not an error: pass `angle_unit: "rad"` to keep radians. The
+  sketch report also shows `Angle` constraints in degrees.
 - **Shorter Act prompt (#159).** 26 lines that largely repeated the tools' own
   descriptions are gone; the rules and the enclosure recipe are
   unchanged. In tests with kimi-k2.6 and a local qwen3.8 27B, tool choice
@@ -205,6 +321,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   in-app loop forwarded only text (the MCP server path was unaffected), so
   a vision-capable model never saw the screenshot it asked for.
 
+- **The `execute_code` dry run sees the document as it is (#165, #166, by
+  @s-light).** The sandbox pre-check worked on the last *saved* file, so code
+  that used unsaved objects failed there although it was valid, and documents
+  linked from another file were missing. It now snapshots the open document
+  and the documents it links to, unsaved edits included. Tracebacks no longer
+  repeat the whole script, and multi-line strings in the code stay as written.
+- **An MCP client that hangs up no longer ends FreeCAD (#182).** When a
+  client gave up on a long tool call (a timeout, a crash) the call still
+  finished, and writing its reply to the closed connection terminated
+  FreeCAD, unsaved documents and all: FreeCAD embeds Python without Python's
+  usual `SIGPIPE` setting. The MCP server now ignores `SIGPIPE` when it
+  starts, so the failed write is just an error.
+- **MCP tool calls that overlap get their own results, and a busy FreeCAD
+  says so (#182).** Tool calls run one at a time on FreeCAD's main thread.
+  When calls overlapped, the second one could return an error as soon as the
+  first finished and still run afterwards, changing the document behind the
+  client's back. Each call now waits for its own result. A call that waits
+  more than 30 s for the main thread is answered at once with an error naming
+  the call that is still running (`FreeCAD is still running 'execute_code'
+  (started 95 s ago); this call ('list_documents') was not run`) and is
+  dropped, not run later. The chat still waits as long as a call takes.
+- **Code that fails no longer leaves another document active (#183).** When
+  `execute_code` ran code that opened or created a document and then raised
+  an error, the new document stayed active and the next tools silently
+  worked in it. It now returns to the document the code ran in, as it
+  already did when the code succeeded. If that isn't possible (the code
+  closed it), the result says `Active document changed: 'A' → 'B'`.
+- **The viewport tools say which document they act on (#183).** `set_view`,
+  `capture_viewport` and `zoom_object` name the document in their result
+  (`Set view to front in 'rechenschieber'`). `zoom_object` also looked in
+  FreeCAD's active document instead of the visible one, unlike every other
+  tool; it now follows the visible one too.
+- **A sketch without constraints is no longer reported as fully constrained.**
+  `create_sketch` and `edit_sketch` read the result of `sketch.solve()`, a
+  status code where 0 means solved, as the remaining degrees of freedom, so
+  every sketch that solved was "Fully constrained". They now report
+  FreeCAD's own count (`Under-constrained (4 DOF remaining)` for one free
+  line). Checked on FreeCAD 1.0.1, 1.1.4 and 26.3. The `create_sketch`
+  constraint example also used keys the tool ignores (`object1:'Edge1'`); it
+  now shows `first`/`value`.
+- **A modeling step that breaks the document is undone and reported (#174).**
+  FreeCAD logs most recompute failures instead of raising them, so a tool
+  that created a broken feature (a sketch attached to its own Body as in
+  #168, or a Pad with no profile) reported success, and the next step failed
+  with no visible cause. Now the step is undone and the tool returns
+  FreeCAD's own reason, for example `Pad is invalid: No object linked`. The
+  same happens when a tool reports a failure after creating part of its
+  result, and the undo now works on documents with undo switched off too.
+  Steps that break an *existing* object (a dimension change that costs a
+  Fillet its edge, a forced `delete_object`) are kept, with a warning naming
+  what broke. Over-constrained new sketches are kept as before; the sketch
+  tools report them. Objects that were already broken or waiting for a
+  recompute, and everything that depends on them, are never blamed on the step.
+- **MCP tool calls no longer run on the GUI thread.** The handler only
+  writes a request to the server's pipe and waits for the reply, but it ran
+  on the GUI thread like a FreeCAD tool, so a slow MCP server froze the UI
+  for as long as the call took, and a server that itself needs the GUI
+  thread (one that drives FreeCAD through an RPC addon) deadlocked it: the
+  call waited out the 300 s backstop, and FreeCAD stayed frozen for about
+  ten minutes. MCP tools are now registered with `main_thread=False`, like
+  `execute_code_headless`. An MCP server that does need the main thread
+  would have to opt back in per tool.
+- **A stdio MCP server that dies fails its pending requests at once.** The
+  reader thread exited on EOF without telling the callers, which then sat
+  out their full timeout (600 s by default). They now get an error response,
+  "MCP server closed the connection", as soon as the pipe closes.
 - **Skill reset prompt can be translated.** Its text was built before the
   lookup, so no translation could match.
 - **`update_translations.sh` skipped the settings pages.** It now finds every
@@ -2182,6 +2364,51 @@ Initial alpha release.
 - **Dual licensing** — LGPL-2.1 (code) + CC0-1.0 (icons)
 - **Zero external dependencies** — uses only Python stdlib
 
+[0.36.1-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.36.1-alpha
+[0.36.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.36.0-alpha
+[0.35.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.35.0-alpha
+[0.34.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.34.0-alpha
+[0.33.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.33.0-alpha
+[0.32.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.32.0-alpha
+[0.31.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.31.0-alpha
+[0.30.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.30.0-alpha
+[0.29.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.29.0-alpha
+[0.28.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.28.0-alpha
+[0.27.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.27.0-alpha
+[0.26.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.26.0-alpha
+[0.25.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.25.0-alpha
+[0.24.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.24.0-alpha
+[0.23.1-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.23.1-alpha
+[0.23.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.23.0-alpha
+[0.22.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.22.0-alpha
+[0.21.2-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.21.2-alpha
+[0.21.1-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.21.1-alpha
+[0.21.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.21.0-alpha
+[0.20.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.20.0-alpha
+[0.19.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.19.0-alpha
+[0.18.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.18.0-alpha
+[0.17.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.17.0-alpha
+[0.16.5-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.16.5-alpha
+[0.16.4-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.16.4-alpha
+[0.16.3-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.16.3-alpha
+[0.16.2-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.16.2-alpha
+[0.16.1-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.16.1-alpha
+[0.16.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.16.0-alpha
+[0.15.2-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.15.2-alpha
+[0.15.1-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.15.1-alpha
+[0.15.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.15.0-alpha
+[0.14.3-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.14.3-alpha
+[0.14.2-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.14.2-alpha
+[0.14.1-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.14.1-alpha
+[0.14.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.14.0-alpha
+[0.13.1-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.13.1-alpha
+[0.13.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.13.0-alpha
+[0.12.1-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.12.1-alpha
+[0.12.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.12.0-alpha
+[0.11.1-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.11.1-alpha
+[0.11.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.11.0-alpha
+[0.10.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.10.0-alpha
+[0.9.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.9.0-alpha
 [0.8.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.8.0-alpha
 [0.7.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.7.0-alpha
 [0.6.0-alpha]: https://github.com/ghbalf/freecad-ai/releases/tag/v0.6.0-alpha

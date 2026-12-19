@@ -203,6 +203,18 @@ Bitte korrigieren Sie den Code und versuchen Sie es erneut. (Versuch {}/{})</tra
         <translation>Werkzeug-Ranking in den KI-Einstellungen sendet weniger Werkzeuge.</translation>
     </message>
     <message>
+        <source>⚠ The server runs this model with a context of {loaded} tokens, but the system prompt and tool definitions alone need ~{total}. Requests will fail or be cut off.</source>
+        <translation>⚠ Der Server betreibt dieses Modell mit einem Kontext von {loaded} Token, aber System-Prompt und Werkzeugdefinitionen allein benötigen ~{total}. Anfragen werden fehlschlagen oder abgeschnitten.</translation>
+    </message>
+    <message>
+        <source>⚠ The server runs this model with a context of {loaded} tokens, less than this profile's "Compact above" setting ({window}), so the chat can overflow before it is compacted. Lower "Compact above" or raise the server's context.</source>
+        <translation>⚠ Der Server betreibt dieses Modell mit einem Kontext von {loaded} Token, weniger als die Einstellung „Komprimieren ab“ dieses Profils ({window}). Der Chat kann daher überlaufen, bevor er komprimiert wird. Senken Sie „Komprimieren ab“ oder erhöhen Sie den Kontext des Servers.</translation>
+    </message>
+    <message>
+        <source>To raise it: Ollama OLLAMA_CONTEXT_LENGTH (or num_ctx in a Modelfile), llama.cpp -c, vLLM --max-model-len, LM Studio the model's context length when loading.</source>
+        <translation>So erhöhen Sie ihn: Ollama OLLAMA_CONTEXT_LENGTH (oder num_ctx in einer Modelfile), llama.cpp -c, vLLM --max-model-len, LM Studio die Kontextlänge beim Laden des Modells.</translation>
+    </message>
+    <message>
         <source>No vision support — configure a vision MCP server or enable in Settings</source>
         <translation>Keine Bildunterstützung — Vision-MCP-Server konfigurieren oder in den Einstellungen aktivieren</translation>
     </message>
@@ -927,6 +939,14 @@ als diese Anzahl Tage sind, unabhängig von den Anzahlen oben.</translation>
         <translation>Server-Port:</translation>
     </message>
     <message>
+        <source>Comma-separated addresses and names of THIS machine, as agents on other machines dial it; not the agents' own addresses. Loopback names and the Server host are always accepted.</source>
+        <translation>Kommagetrennte Adressen und Namen DIESES Rechners, so wie Agenten auf anderen Rechnern ihn aufrufen; nicht die Adressen der Agenten. Loopback-Namen und der Server-Host werden immer akzeptiert.</translation>
+    </message>
+    <message>
+        <source>Never matches: {0}. Separate entries with commas; '*' is not accepted.</source>
+        <translation>Passt nie: {0}. Trennen Sie Einträge mit Kommas; „*“ wird nicht akzeptiert.</translation>
+    </message>
+    <message>
         <source>Allowed Host headers:</source>
         <translation>Erlaubte Host-Header:</translation>
     </message>
@@ -957,12 +977,12 @@ als diese Anzahl Tage sind, unabhängig von den Anzahlen oben.</translation>
     <message>
         <source>Without a bearer token, anything that can reach this address can run FreeCAD tools, including arbitrary Python. Keep it on 127.0.0.1 unless you understand the exposure, or set a bearer token above.
 
-Leave Allowed Host headers empty for loopback-only access. Listing hosts is what makes a non-loopback bind reachable, so name only the addresses clients actually dial. "*" is not accepted — without a token, this list is the only thing limiting who can reach the server.
+Loopback names and the Server host itself are always accepted. List here the other addresses and names of this machine that agents on other machines dial (needed for 0.0.0.0 or a hostname), not the agents' own addresses. "*" is not accepted — without a token, this list is the only thing limiting who can reach the server.
 
 Host, port, allowed hosts, and the bearer token only take effect the next time the MCP server starts. Saving here does not reconfigure one that is already running.</source>
         <translation>Ohne Bearer-Token kann alles, was diese Adresse erreicht, FreeCAD-Werkzeuge ausführen, einschließlich beliebigem Python-Code. Belassen Sie sie auf 127.0.0.1, sofern Sie das Risiko nicht verstehen, oder legen Sie oben ein Bearer-Token fest.
 
-Lassen Sie die erlaubten Host-Header leer, um nur Loopback-Zugriff zu erlauben. Erst das Eintragen von Hosts macht eine Nicht-Loopback-Adresse erreichbar, nennen Sie also nur die Adressen, die Clients tatsächlich aufrufen. „*“ wird nicht akzeptiert — ohne Token begrenzt allein diese Liste, wer den Server erreichen kann.
+Loopback-Namen und der Server-Host selbst werden immer akzeptiert. Tragen Sie hier die weiteren Adressen und Namen dieses Rechners ein, die Agenten auf anderen Rechnern aufrufen (nötig bei 0.0.0.0 oder einem Hostnamen), nicht die Adressen der Agenten. „*“ wird nicht akzeptiert — ohne Token begrenzt allein diese Liste, wer den Server erreichen kann.
 
 Host, Port, erlaubte Hosts und das Bearer-Token werden erst beim nächsten Start des MCP-Servers wirksam. Speichern konfiguriert einen bereits laufenden Server nicht um.</translation>
     </message>
@@ -1037,6 +1057,22 @@ Die aktuelle Liste wird zuvor in einer Sicherungsdatei im Konfigurationsverzeich
     <message>
         <source>From that tool's docs, not tested by the maintainer.</source>
         <translation>Aus der Dokumentation dieses Werkzeugs, vom Maintainer nicht getestet.</translation>
+    </message>
+    <message>
+        <source>Launch:</source>
+        <translation>Starten:</translation>
+    </message>
+    <message>
+        <source>This agent's config will contain the token in plain text.</source>
+        <translation>Die Konfiguration dieses Agenten wird das Token im Klartext enthalten.</translation>
+    </message>
+    <message>
+        <source>This agent reads the token from the {var} environment variable; set it before starting the agent. Not tested on Windows.</source>
+        <translation>Dieser Agent liest das Token aus der Umgebungsvariablen {var}; setzen Sie sie, bevor Sie den Agenten starten. Unter Windows nicht getestet.</translation>
+    </message>
+    <message>
+        <source>This agent reads the token from the {var} environment variable. Start it with the launch line in a POSIX shell such as bash or zsh, e.g. as an alias, a function or a wrapper script (tested on Linux only). Commands the agent runs can read the variable too.</source>
+        <translation>Dieser Agent liest das Token aus der Umgebungsvariablen {var}. Starten Sie ihn mit der Startzeile in einer POSIX-Shell wie bash oder zsh, z. B. als Alias, Funktion oder Wrapper-Skript (nur unter Linux getestet). Befehle, die der Agent ausführt, können die Variable ebenfalls lesen.</translation>
     </message>
     <message>
         <source>Could not write the backup, nothing was changed:</source>

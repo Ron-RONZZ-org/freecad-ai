@@ -2,7 +2,7 @@
 
 import time as _time
 
-__version__ = "0.35.0-alpha"
+__version__ = "0.36.1-alpha"
 
 # When this package was loaded into the running process. A source file mtime
 # newer than this means the workbench was updated on disk while the old code

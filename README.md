@@ -302,6 +302,7 @@ Tool calling is enabled by default. Disable it by setting `enable_tools: false` 
 | `create_sketch` | Sketch with lines, circles, arcs, rectangles + constraints (supports plane offset) |
 | `pad_sketch` | Extrude a sketch |
 | `pocket_sketch` | Cut a pocket from a sketch (auto-detects correct direction) |
+| `create_hole` | Holes at the circles of a sketch, optionally countersunk or counterbored (PartDesign Hole) |
 | `revolve_sketch` | Revolve a sketch around an axis (vase, wheel, bottle) |
 | `loft_sketches` | Loft between sketches for tapered/organic shapes |
 | `sweep_sketch` | Sweep a profile along a spine path (pipe, tube) |
@@ -324,7 +325,7 @@ Tool calling is enabled by default. Disable it by setting `enable_tools: false` 
 | `describe_model` | Comprehensive geometry summary: dimensions, wall thickness, hollow/solid detection |
 | `list_faces` | List all faces with names, labels, normals, areas (optional filter) |
 | `list_edges` | List all edges with names, labels, lengths (optional filter) |
-| `list_documents` | List all open documents with object counts and active indicator |
+| `list_documents` | List all open documents with object counts, active indicator and which document links to which |
 | `switch_document` | Switch the active FreeCAD document by name or label |
 | `get_document_state` | Inspect current objects and properties |
 | `list_properties` | List an object's Data and ViewObject properties with types and current values |
@@ -339,6 +340,7 @@ Tool calling is enabled by default. Disable it by setting `enable_tools: false` 
 | `delete_object` | Delete an object (a Body with its features); refuses while other objects still use it |
 | `export_model` | Export to STL, STEP, or IGES |
 | `export_drawing` | Native TechDraw A4/drawing sheet export to SVG and/or PDF (explicit objects; GUI only; auto-fits/centres views, optional `dimensions=true`, reuses compatible sheets) |
+| `import_file` | Import STEP, IGES, BREP, STL, OBJ, DXF or SVG; drawings can become a sketch in a Body |
 | `execute_code` | Fallback: run arbitrary Python |
 | `undo` | Undo last N operations, or undo until a named transaction |
 | `redo` | Redo previously undone operations |

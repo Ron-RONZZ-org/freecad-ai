@@ -18,12 +18,13 @@ replayed.
 """
 
 import os
+import shutil
 from dataclasses import dataclass, field
 
 from .active_document import get_synced_active_document
 from .executor import (
     _configured_timeout,
-    _sandbox_document_copy,
+    _make_sandbox_copy,
     _sandbox_test,
     execute_code,
     extract_code_blocks,
@@ -187,7 +188,7 @@ def _precheck_budget(count: int, timeout: int | None) -> int:
 
 
 def precheck(snippets, timeout: int | None = None,
-             document_path: str | None = None):
+             document_path: str | None = None, linked_paths=()):
     """Run the whole batch in a headless FreeCAD once. Returns ``(safe, error)``.
 
     One batch rather than one pre-check per snippet: later snippets depend on
@@ -200,6 +201,7 @@ def precheck(snippets, timeout: int | None = None,
         build_batch(snippets),
         timeout=_precheck_budget(len(snippets), timeout),
         document_path=document_path,
+        linked_paths=linked_paths,
     )
 
 
@@ -216,8 +218,11 @@ def run_replay(snippets, timeout: int | None = None) -> ReplayOutcome:
         return ReplayOutcome(precheck_ok=True)
 
     document_copy = None
+    sandbox_dir = None
+    linked_paths = ()
     try:
-        document_copy = _sandbox_document_copy(get_synced_active_document())
+        document_copy, sandbox_dir, linked_paths = _make_sandbox_copy(
+            get_synced_active_document())
     except Exception as e:
         return ReplayOutcome(
             precheck_ok=False,
@@ -225,9 +230,12 @@ def run_replay(snippets, timeout: int | None = None) -> ReplayOutcome:
         )
     try:
         safe, error = precheck(
-            snippets, timeout=timeout, document_path=document_copy)
+            snippets, timeout=timeout, document_path=document_copy,
+            linked_paths=linked_paths)
     finally:
-        if document_copy:
+        if sandbox_dir:
+            shutil.rmtree(sandbox_dir, ignore_errors=True)
+        elif document_copy:
             try:
                 os.unlink(document_copy)
             except OSError:

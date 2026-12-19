@@ -228,7 +228,8 @@ class SettingsDialog(QDialog):
             list(self.profile_page.profiles()))
         self.connect_page.set_server_fields(
             cfg.mcp_server_host, str(cfg.mcp_server_port),
-            cfg.mcp_server_auth_token or "")
+            cfg.mcp_server_auth_token or "",
+            ", ".join(cfg.mcp_server_allowed_hosts or []))
 
     @staticmethod
     def _profiles_missing_base_url(profiles) -> list:
