@@ -23,3 +23,32 @@ jobs:
           IGN=$(grep -rlE 'freecad_ai\.ui|PySide|ui\.compat' tests/unit --include='*.py' \
                 | sed 's/^/--ignore=/' | tr '\n' ' ')
           python -m pytest -q $IGN
+
+  # Deploy the new commit to the freecad-mcp service on ronzz-linux-server-2.
+  #
+  # freecad-mcp is not a container: it is a systemd unit running the MCP
+  # server straight from this repository's checkout. The host side
+  # fast-forwards the checkout, restarts the unit and waits for the MCP
+  # endpoint to answer again; it rolls back when the service does not come
+  # back up.
+  #
+  # Needs the repository variables MCP_DEPLOY_ENABLED=true, MCP_DEPLOY_HOST
+  # and MCP_DEPLOY_USER, and the secret MCP_DEPLOY_SSH_KEY.
+  deploy:
+    needs: unit
+    if: github.ref == 'refs/heads/main' && vars.MCP_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to ronzz-linux-server-2
+        env:
+          DEPLOY_HOST: ${{ vars.MCP_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.MCP_DEPLOY_USER }}
+          DEPLOY_KEY: ${{ secrets.MCP_DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$DEPLOY_KEY" > /tmp/deploy_key
+          chmod 600 /tmp/deploy_key
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          ssh -i /tmp/deploy_key -o IdentitiesOnly=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" "mcp-deploy-freecad ${GITHUB_SHA}"
+          rm -f /tmp/deploy_key
