@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   disable TechDraw's automatic page update (`GlobalUpdateDrawings` and
   `AllowPageOverride`, process-local only — never written to `user.cfg`) before
   opening the document copy.
+- **Viewport capture (and auto-capture) now works on TechDraw sheets.** A
+  TechDraw page's active MDI view has no `saveImage` method, so
+  `capture_viewport_image` returned `None` whenever a drawing sheet was in
+  front. When the active view cannot `saveImage`, the active Qt MDI
+  subwindow is grabbed (and scaled to fit the requested dimensions) instead.
 
 ## [0.36.1-alpha] - 2026-12-19
 

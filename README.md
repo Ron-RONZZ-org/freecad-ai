@@ -345,7 +345,7 @@ Tool calling is enabled by default. Disable it by setting `enable_tools: false` 
 | `undo` | Undo last N operations, or undo until a named transaction |
 | `redo` | Redo previously undone operations |
 | `undo_history` | Show the undo/redo stack with named transactions |
-| `capture_viewport` | Save a screenshot of the 3D viewport |
+| `capture_viewport` | Save a screenshot of the active view (3D viewport or TechDraw sheet) |
 | `set_view` | Set camera orientation (front, top, isometric, etc.) |
 | `zoom_object` | Zoom the viewport to a specific object |
 | `use_skill` | Load a skill's instructions for complex tasks (enclosure, gear, etc.) |

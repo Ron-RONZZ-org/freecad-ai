@@ -1,7 +1,7 @@
 """Viewport capture and image utilities.
 
-Provides helpers for capturing the FreeCAD 3D viewport and
-converting/resizing images for use in the chat pipeline.
+Provides helpers for capturing the active FreeCAD view (the 3D viewport or
+a TechDraw sheet) and converting/resizing images for use in the chat pipeline.
 """
 
 import base64
@@ -16,11 +16,54 @@ RESOLUTION_PRESETS = {
 }
 
 
+def _grab_active_mdi_view(width: int, height: int) -> bytes | None:
+    """Grab the active MDI subwindow (e.g. a TechDraw sheet) as PNG bytes.
+
+    ``View3DInventor`` exposes ``saveImage``; a TechDraw page's MDI view
+    (``MDIViewPage``) does not, so the Qt widget has to be grabbed instead.
+    Returns None without a GUI, Qt, or an active subwindow.
+    """
+    try:
+        from ..ui.compat import QtCore, QtWidgets
+    except Exception:
+        return None
+    try:
+        import FreeCADGui as Gui
+        main_window = Gui.getMainWindow()
+    except Exception:
+        return None
+    if main_window is None:
+        return None
+    mdi_area = main_window.findChild(QtWidgets.QMdiArea)
+    if mdi_area is None:
+        return None
+    sub_window = mdi_area.activeSubWindow()
+    if sub_window is None:
+        return None
+    widget = sub_window.widget()
+    if widget is None:
+        widget = sub_window
+    pixmap = widget.grab()
+    if pixmap.isNull():
+        return None
+    if width and height and (
+            pixmap.width() > width or pixmap.height() > height):
+        pixmap = pixmap.scaled(width, height, QtCore.Qt.KeepAspectRatio,
+                               QtCore.Qt.SmoothTransformation)
+    buffer = QtCore.QBuffer()
+    buffer.open(QtCore.QIODevice.WriteOnly)
+    if not pixmap.save(buffer, "PNG"):
+        return None
+    return bytes(buffer.data())
+
+
 def capture_viewport_image(width: int = 800, height: int = 600,
                            background: str = "Current") -> bytes | None:
-    """Capture the current 3D viewport as PNG bytes.
+    """Capture the active FreeCAD view as PNG bytes.
 
-    Returns None if no active view is available.
+    Uses ``saveImage`` on the 3D viewport; when the active view is a TechDraw
+    sheet (or another MDI view without it), falls back to grabbing the active
+    MDI subwindow. Returns None if no active view is available.
     """
     try:
         import FreeCADGui as Gui
@@ -31,23 +74,22 @@ def capture_viewport_image(width: int = 800, height: int = 600,
         return None
 
     view = Gui.ActiveDocument.ActiveView
-    if view is None:
-        return None
-
-    # Save to a temp file, read bytes, clean up
-    fd, tmp_path = tempfile.mkstemp(suffix=".png")
-    os.close(fd)
-    try:
-        view.saveImage(tmp_path, width, height, background)
-        with open(tmp_path, "rb") as f:
-            return f.read()
-    except Exception:
-        return None
-    finally:
+    if view is not None and hasattr(view, "saveImage"):
+        # Save to a temp file, read bytes, clean up
+        fd, tmp_path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
         try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+            view.saveImage(tmp_path, width, height, background)
+            with open(tmp_path, "rb") as f:
+                return f.read()
+        except Exception:
+            pass  # fall through to the MDI grab below
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return _grab_active_mdi_view(width, height)
 
 
 def resize_image_bytes(data: bytes, max_width: int, max_height: int) -> bytes:
