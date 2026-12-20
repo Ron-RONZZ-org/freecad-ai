@@ -159,6 +159,28 @@ class TestHarnessReadyMarker:
         assert ready < begin < user
 
 
+class TestTechDrawRestoreGuard:
+    @pytest.mark.parametrize("mode", ["sandbox", "headless"])
+    def test_document_open_disables_techdraw_auto_update_first(self, mode):
+        # A KeepUpdated TechDraw page re-projects every view on restore
+        # (DrawPage::onDocumentRestored -> updateAllViews), synchronously in
+        # headless console mode. Gate the update off before opening the copy.
+        src = executor._build_child_script(
+            "pass", document_path="/s/main.FCStd",
+            result_path="/tmp/r.json", mode=mode)
+        guard = src.index("GlobalUpdateDrawings")
+        assert "_fcai_td.SetBool('GlobalUpdateDrawings', False)" in src
+        assert "_fcai_td.SetBool('AllowPageOverride', False)" in src
+        assert src.index("AllowPageOverride") > guard
+        assert guard < src.index("App.openDocument('/s/main.FCStd')")
+
+    def test_new_document_does_not_touch_techdraw_prefs(self):
+        src = executor._build_child_script(
+            "pass", document_path=None, result_path="/tmp/r.json",
+            mode="sandbox")
+        assert "GlobalUpdateDrawings" not in src
+
+
 class _Doc:
     def __init__(self, path=None, name="Doc", label="WaterCup"):
         self.Name = name

@@ -100,6 +100,13 @@ try:
     _fake_gui.SendMsgToActiveView = lambda *a, **kw: None
     _fake_gui.updateGui = lambda *a, **kw: None
     sys.modules["FreeCADGui"] = _fake_gui
+    try:
+        _fcai_td = App.ParamGet(
+            'User parameter:BaseApp/Preferences/Mod/TechDraw/General')
+        _fcai_td.SetBool('GlobalUpdateDrawings', False)
+        _fcai_td.SetBool('AllowPageOverride', False)
+    except Exception:
+        pass
     App.openDocument('/tmp/fcai_in.FCStd')
     doc = App.ActiveDocument
     if doc is None:
