@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Geometry-derived TechDraw dimensioning.** `export_drawing` now defaults
+  to `dimensions="full"` and generates a complete dimension set for the
+  orthographic views — overall extents, feature spans from significant
+  connected components (ignoring engraved-text fragments), diameters of full
+  and interrupted circles, radii of corner/fillet arcs (one per radius), and
+  circle centre positions; no candidate cap. Dimensions are styled with the
+  sheet ISO style, placed in interval-packed lanes on the freer side of each
+  view, and marked with an `FCAIDimKey` (re-runs are idempotent; existing
+  manual dimensions are adopted by measurement). A pre-export check reports
+  `data.dimension_check`: missing/mismatch/corrupt dimensions block export
+  unless `allow_incomplete=true`; overlap and out-of-frame findings are
+  non-blocking warnings. The result carries `data.dimensions` and a PNG
+  preview image.
+- **New drawing tools:** `dimension_drawing` (generate/refresh the full set on
+  an existing page), `add_dimension` (one validated explicit dimension; no
+  raw `DrawViewDimension` code), `check_drawing` (read-only coverage/value/
+  overlap report) and `preview_drawing` (PNG sheet preview). The drawing code
+  moved to `freecad_ai/tools/drawing/` (`drawing_tools.py` remains a
+  compatibility facade); `UserDim_*` dimensions are refreshed on restore too.
+
 ### Fixed
 
 - **`execute_code` no longer fails to restore a document with TechDraw

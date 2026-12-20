@@ -1,7 +1,8 @@
 """Refresh saved TechDraw auto-dimensions after a document is reopened.
 
-``export_drawing(dimensions=True)`` creates ``TechDraw::DrawViewDimension``
-objects named ``FCAIDim_*``.  Their projected views are rebuilt by TechDraw's
+``export_drawing(dimensions="full")`` creates ``TechDraw::DrawViewDimension``
+objects named ``FCAIDim_*`` (and ``add_dimension`` creates ``UserDim_*``).
+Their projected views are rebuilt by TechDraw's
 asynchronous HLR worker on document restore.  FreeCAD runs the dimensions
 during the restore pass *before* that worker finishes, so they compute zero
 and are not touched again when the view geometry arrives — the saved sheet
@@ -18,7 +19,7 @@ import time
 
 _POLL_MS = 400
 _MAX_WAIT_S = 120.0
-_DIM_PREFIX = "FCAIDim_"
+_DIM_PREFIXES = ("FCAIDim_", "UserDim_")
 
 _pending = {}
 _observer = None
@@ -66,7 +67,7 @@ def dims_needing_refresh(doc):
     for obj in objects:
         if getattr(obj, "TypeId", None) != "TechDraw::DrawViewDimension":
             continue
-        if not str(getattr(obj, "Name", "")).startswith(_DIM_PREFIX):
+        if not str(getattr(obj, "Name", "")).startswith(_DIM_PREFIXES):
             continue
         if _dimension_value(obj) > 1e-9:
             continue
@@ -125,7 +126,7 @@ def _has_unresolved_dims(doc) -> bool:
     try:
         for obj in doc.Objects:
             if (getattr(obj, "TypeId", None) == "TechDraw::DrawViewDimension"
-                    and str(getattr(obj, "Name", "")).startswith(_DIM_PREFIX)
+                    and str(getattr(obj, "Name", "")).startswith(_DIM_PREFIXES)
                     and _dimension_value(obj) <= 1e-9):
                 return True
     except Exception:
@@ -142,7 +143,7 @@ def _schedule(doc) -> None:
     try:
         has_dims = any(
             getattr(obj, "TypeId", None) == "TechDraw::DrawViewDimension"
-            and str(getattr(obj, "Name", "")).startswith(_DIM_PREFIX)
+            and str(getattr(obj, "Name", "")).startswith(_DIM_PREFIXES)
             for obj in doc.Objects
         )
     except Exception:

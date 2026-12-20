@@ -1,8 +1,12 @@
 ---
 name: technical-drawing
-description: "Export a native TechDraw drawing sheet (A4 PDF/SVG) with a template, title block, and projected views."
+description: "Export a native TechDraw drawing sheet (A4 PDF/SVG) with a template, title block, projected views and full geometry-derived dimensions."
 requires-tools:
   - export_drawing
+  - dimension_drawing
+  - add_dimension
+  - check_drawing
+  - preview_drawing
 ---
 
 # Technical Drawing Export
@@ -33,14 +37,24 @@ template, title block, and collision-free layout.
      `date_of_issue`, `legal_owner_1..4`, `approval_person`,
      `document_type`, `general_tolerances`, `part_material`,
      `language_code`).
-   - `dimensions`: set `true` for a dimensioned part drawing — adds one
-     overall size per model axis (length/width/height, chosen across the
-     orthographic views without duplicates) plus diameter dimensions for
-     full circular features. Isometric views are not dimensioned. It needs
-     the orthographic views to fit at the requested scale; if the auto-fit
-     had to shrink the scale, drop the isometric view or request a smaller
-     scale explicitly.
-3. Report the exported file path and format.
+   - `dimensions`: defaults to `"full"` — generates geometry-derived
+     dimensions for the orthographic views (overall extents per model axis,
+     feature spans, diameters of full/split circles, radii of corner/fillet
+     arcs, and circle centre positions; no candidate cap) and runs a
+     dimension check before exporting. `"overall"` adds only overall sizes +
+     full-circle diameters; `"none"` adds none. Missing/mismatched dimensions
+     block export unless `allow_incomplete=true`; overlap/out-of-frame
+     findings are non-blocking warnings in `data.dimension_check`.
+     Isometric views are not dimensioned.
+3. Dimension an EXISTING page with `dimension_drawing(page)` (replaces the
+   generated set, adopts manual dimensions with the same measurement) and
+   inspect it with `check_drawing(page)` (errors = missing/mismatch/corrupt;
+   warnings = overlap/out-of-frame). Add a single annotation with
+   `add_dimension(page, view, type, references)` — never hand-write
+   `TechDraw::DrawViewDimension` objects or pick vertex indexes in
+   `execute_code`. Use `preview_drawing(page)` to view the sheet.
+4. Report the exported file path and format, plus the dimension check summary
+   (created/adopted counts, errors, warnings).
 
 ## Console / headless limitation
 

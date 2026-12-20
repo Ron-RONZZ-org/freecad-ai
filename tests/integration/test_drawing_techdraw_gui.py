@@ -63,25 +63,30 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
             from freecad_ai.tools import drawing_tools as dt
             svg = dt._handle_export_drawing(
                 "svg", {str(svg_path)!r}, objects=["Box"],
-                views=["Front", "Top", "Right"],
+                views=["Front", "Top", "Right"], dimensions="none",
                 title_block={{"title": "TechnDraw Test"}},
                 page_name="TestSheet")
             pdf = dt._handle_export_drawing(
                 "pdf", {str(pdf_path)!r}, objects=["Box"],
-                views=["Front", "Top"], page_name="TestPdf")
+                views=["Front", "Top"], dimensions="none",
+                page_name="TestPdf")
             dim = dt._handle_export_drawing(
                 "pdf", {str(dim_path)!r}, objects=["Box"],
-                views=["Front", "Top", "Right"], dimensions=True,
+                views=["Front", "Top", "Right"],
                 title_block={{"title": "Dimensioned Box"}},
                 page_name="DimSheet")
             dim_names = []
             dim_sheet_number = ""
+            dim_check_ok = None
+            dim_manifest = None
             if dim.success and dim.data:
                 dim_page = doc.getObject(dim.data["page"])
                 dim_names = [v.Name for v in dim_page.Views
                              if str(v.Name).startswith("FCAIDim")]
                 dim_sheet_number = dim_page.Template.EditableTexts.get(
                     "sheet_number", "")
+                dim_check_ok = (dim.data.get("dimension_check") or {{}}).get("ok")
+                dim_manifest = (dim.data.get("dimensions") or {{}}).get("counts")
             result.update({{
                 "svg_success": svg.success, "svg_error": svg.error,
                 "svg_output": svg.output, "svg_data": svg.data,
@@ -90,6 +95,8 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
                 "dim_success": dim.success, "dim_error": dim.error,
                 "dim_names": dim_names,
                 "dim_sheet_number": dim_sheet_number,
+                "dim_check_ok": dim_check_ok,
+                "dim_manifest": dim_manifest,
             }})
             ok = bool(svg.success and pdf.success and dim.success)
             if ok:
@@ -164,6 +171,9 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
         "FCAIDim_Top_Height",
     ]
     assert result["dim_sheet_number"] == "1 / 1"
+    assert result["dim_check_ok"] is True
+    assert result["dim_manifest"]["created"] == 3
+    assert result["dim_manifest"]["unresolved"] == 0
 
 
 def test_capture_viewport_works_on_techdraw_sheet(tmp_path, gui_runner):

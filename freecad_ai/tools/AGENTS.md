@@ -30,23 +30,41 @@ search, optimisation, macro runner, reranker).
 - **`executor_utils.py`** — `MainThreadToolExecutor` and Qt-aware
   `QtMainThreadToolExecutor`; `run_on_main(fn)` dispatches from a worker
   thread; `current_thread_interrupted()` supports cancellation.
-- **`drawing_tools.py`** — `export_drawing` creates a TechDraw page from
-  explicit `objects` (no implicit all-visible export; requires GUI). It
-  samples source edges to choose a standard scale/spacing that fits the
-  template's free area (excluding the title block) **before** HLR, assigns
-  explicit view positions (standard orthographic alignment; orthographic and
-  isometric groups spread across the available width with balanced margins
-  and gaps), waits for asynchronous TechDraw HLR while pumping Qt events,
-  centres the groups, and fails rather than exporting an incomplete sheet. `formats`
-  writes PDF and/or SVG from one projection pass; compatible generated
-  pages/groups are reused without re-running HLR. Stock template sample
-  fields (material/creator/approver placeholders) are cleared unless the
-  caller supplies them in `title_block`; `sheet_number` defaults to `1 / 1`
-  rather than TechDraw's raw `0 / N` page counter. `dimensions=true` adds
-  automatic dimension annotations to orthographic views: one overall size
-  per model axis (deduplicated across views) and a diameter for each visible
-  full circle, with extra layout padding/spacing reserved for them.
-  Relative export filenames resolve under the configured Export path.
+- **`drawing/`** — native TechDraw drawing package (`drawing_tools.py` is a
+  compatibility facade re-exporting its names).
+  - `common.py` — shared constants/helpers (`_VIEW_AXES`, `_mm_value`,
+    `parse_dimension_mode`, view readiness, circle helper).
+  - `layout.py` — template frame/title rects, standard scale selection and
+    view layout planning (computed before HLR in one projection pass).
+  - `spec.py` — geometry-derived dimension candidates (`build_dimension_spec`)
+    derived from projected view geometry: overall extents (one per model axis
+    across views), significant-component feature spans (connected-component
+    and length filtering ignore engraved-text/detail fragments), full circles
+    and interrupted-circle arc groups as Diameters, hull/fillet arcs as Radii
+    (one per radius), and circle centre positions via centre vertices. No
+    candidate cap; expected values divide by the group scale. Pure and
+    unit-testable (`ViewGeom`/`EdgeGeom`/`DimensionCandidate`).
+  - `annotate.py` — creates `DrawViewDimension` objects with the sheet ISO
+    style (font 5 mm, arrow 3.5 mm, ISO oriented), places them in interval-
+    packed lanes on the freer side of each view, marks them `FCAIDimKey`,
+    adopts existing manual dimensions with the same measurement, and replaces
+    previously generated `FCAIDim_*` dimensions idempotently. Also provides
+    `add_manual_dimension` (`UserDim_*` names).
+  - `check.py` — coverage/value/overlap report: missing, mismatch, corrupt,
+    extras, adopted; overlap and out-of-frame are warnings only (`ok` is
+    true when no missing/mismatch/corrupt errors remain).
+  - `export.py` — `export_drawing` creates a TechDraw page from explicit
+    `objects` (requires GUI), fits views, waits for HLR, applies dimensions
+    (`dimensions="full"` default; `"overall"` = legacy overall sizes + full
+    circle diameters; `"none"`), runs the dimension check (missing/mismatch
+    block export unless `allow_incomplete=true`), exports SVG/PDF, returns
+    `data.dimensions` + `data.dimension_check` and a preview PNG image.
+    Sets template fields as before (`title_block`, placeholders cleared,
+    `sheet_number` default `1 / 1`); relative filenames resolve under the
+    export path.
+  - `tools.py` — ToolDefinitions: `export_drawing`, `dimension_drawing`,
+    `add_dimension`, `check_drawing`, `preview_drawing`.
+  - `preview.py` — SVG→PNG raster preview via QtSvg (base64).
 - **`progress.py`** — thread-local `progress_context(callback)` /
   `report_progress(message)` for long-running main-thread handlers; the chat
   dock renders progress inside the live tool card (no-op when unset).
@@ -75,8 +93,10 @@ search, optimisation, macro runner, reranker).
   types/descriptions; `max_tokens`-style rows stay out of tool params;
   reranker only filters schema set, it must never drop pinned tools.
 - **No new runtime dependencies**; keep tool code stdlib-only.
-- **`drawing_tools.export_drawing`** refuses to run in console mode and
-  requires explicit `objects` — do not add a silent fallback rendering path.
+- **`drawing.export._handle_export_drawing`** refuses to run in console mode
+  and requires explicit `objects` — do not add a silent fallback rendering
+  path. Dimension candidates are never capped; crowding is reported as
+  overlap warnings, never as a truncation.
 - **`macro_runner.resolve_macro_path`** must refuse arbitrary paths unless
   dangerous mode is active; keep the dangerous-mode check at the boundary.
 

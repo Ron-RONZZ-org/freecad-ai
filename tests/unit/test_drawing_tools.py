@@ -6,6 +6,10 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from freecad_ai.tools import drawing_tools as dt
+from freecad_ai.tools.drawing import export as dx
+from freecad_ai.tools.drawing import layout as dl
+from freecad_ai.tools.drawing import annotate as da
+from freecad_ai.tools.drawing import check as dc
 
 
 class TestToolDefinition:
@@ -140,7 +144,7 @@ def gui(monkeypatch):
 
     fake = SimpleNamespace(exportPageAsSvg=export_svg,
                            exportPageAsPdf=export_pdf)
-    monkeypatch.setattr(dt, "_import_techdraw_gui", lambda: fake)
+    monkeypatch.setattr(dx, "_import_techdraw_gui", lambda: fake)
     return calls
 
 @pytest.fixture
@@ -217,10 +221,10 @@ def doc(monkeypatch):
             pass
 
     document = _Doc()
-    monkeypatch.setattr(dt, "_with_undo",
+    monkeypatch.setattr(dx, "_with_undo",
                         lambda label, fn: fn(document))
-    monkeypatch.setattr(dt, "_show_and_update_page", lambda page: None)
-    monkeypatch.setattr(dt, "resolve_template_path",
+    monkeypatch.setattr(dx, "_show_and_update_page", lambda page: None)
+    monkeypatch.setattr(dx, "resolve_template_path",
                         lambda template: "/fake/template.svg")
     return document
 
@@ -278,7 +282,7 @@ class TestHandler:
             assert "scale" in result.error
 
     def test_unknown_object_is_reported(self, gui, doc, monkeypatch):
-        monkeypatch.setattr(dt, "_get_object",
+        monkeypatch.setattr(dx, "_get_object",
                             lambda d, name: None if name == "Nope" else d.box)
         result = dt._handle_export_drawing(
             "svg", "x.svg", objects=["Box", "Nope"])
@@ -428,7 +432,6 @@ class TestPageLayoutMath:
         page = SimpleNamespace(Template=template, PageWidth="297.0 mm",
                                PageHeight="210.0 mm")
         doc = SimpleNamespace(recompute=lambda: None)
-        monkeypatch.setattr(dt, "_show_and_update_page", lambda p: None)
         area = (20.0, 66.0, 267.0, 134.0)
         dt._layout_projection_page(doc, page, group, area)
         assert group.Scale == 0.5  # never rescaled after HLR
@@ -444,7 +447,7 @@ class TestPageLayoutMath:
             "Front": (83.0, 155.0), "Top": (83.0, 80.0),
             "Right": (80.0, 155.0), "FrontTopRight": (79.0, 166.0),
         }
-        monkeypatch.setattr(dt, "_projected_view_sizes",
+        monkeypatch.setattr(dl, "_projected_view_sizes",
                             lambda sources, views: sizes)
         template = SimpleNamespace(Width="297.0 mm", Height="210.0 mm",
                                    Template="")
