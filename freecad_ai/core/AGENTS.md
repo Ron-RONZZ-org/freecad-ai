@@ -15,8 +15,12 @@ headless subprocess execution, recovery backups and replay.
   markers), undo transactions, and automatic pre-execution document backup.
   The harness writes a ready marker after `openDocument` + baseline recompute;
   a timeout before it is reported as a restore hang (restore budget capped at
-  `_SANDBOX_RESTORE_TIMEOUT`) instead of a code timeout. `wait_hook` pumps Qt
-  events from the GUI handler while the child runs.
+  `_SANDBOX_RESTORE_TIMEOUT`) instead of a code timeout. Before opening the
+  copy it disables TechDraw's automatic page update in the child process
+  (`GlobalUpdateDrawings`/`AllowPageOverride` false, never written to
+  `user.cfg`), so a `KeepUpdated` page does not run synchronous HLR during
+  restore. `wait_hook` pumps Qt events from the GUI handler while the child
+  runs.
 - **`sandbox_skips.py`** — session-only per-document policy: remembers a
   restore failure (keyed by resolved file path / unsaved name + revision) so
   later `execute_code` calls fail fast, and stores explicit user approval to

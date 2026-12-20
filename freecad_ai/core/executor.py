@@ -344,6 +344,24 @@ _GUI_STUB = '''    import types
     sys.modules["FreeCADGui"] = _fake_gui'''
 
 
+# TechDraw restores a page with KeepUpdated=True by recomputing every view
+# (DrawPage::onDocumentRestored -> updateAllViews). In console mode HLR runs
+# synchronously on the main thread, so a heavy view (e.g. an engraved text
+# cut) keeps App.openDocument inside C++ past the sandbox restore budget and
+# every execute_code fails with "could not restore the document copy". Gate
+# the automatic page update off in the child; the harness ends with
+# os._exit(0), so FreeCAD never writes these temporary settings to user.cfg.
+_TECHDRAW_RESTORE_GUARD = (
+    "    try:\n"
+    "        _fcai_td = App.ParamGet(\n"
+    "            'User parameter:BaseApp/Preferences/Mod/TechDraw/General')\n"
+    "        _fcai_td.SetBool('GlobalUpdateDrawings', False)\n"
+    "        _fcai_td.SetBool('AllowPageOverride', False)\n"
+    "    except Exception:\n"
+    "        pass\n"
+)
+
+
 def _open_block(document_path, who, new_name, linked_paths=()):
     """Harness lines that leave the document to work on in ``doc``.
 
@@ -352,7 +370,7 @@ def _open_block(document_path, who, new_name, linked_paths=()):
     partially, with just the linked objects in it.
     """
     if document_path:
-        return "".join(
+        return _TECHDRAW_RESTORE_GUARD + "".join(
             "    App.openDocument({!r})\n".format(p) for p in linked_paths) + (
             "    App.openDocument({path!r})\n"
             "    doc = App.ActiveDocument\n"

@@ -22,7 +22,9 @@ capture/image conversion, and the offline FreeCAD API docs index.
   tests), shared by `core/headless.py` and the sandbox pre-check.
 - **`viewport.py`** — `capture_viewport_image(width, height, background)`
   saves the active FreeCAD view via `FreeCADGui` to a temp PNG and returns
-  bytes or `None` when no GUI/view; image resize/base64 helpers and
+  bytes or `None` when no GUI/view; the 3D viewport uses its `saveImage`,
+  and a TechDraw sheet (an MDI view without `saveImage`) falls back to
+  grabbing the active Qt MDI subwindow; image resize/base64 helpers and
   `to_content_block`/`make_image_content_block` for chat/API payloads;
   `RESOLUTION_PRESETS` (`low`/`medium`/`high`).
 - **`api_docs.py`** — offline search over FreeCAD's shipped Python sources

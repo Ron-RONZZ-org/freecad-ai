@@ -5993,7 +5993,7 @@ def _handle_capture_viewport(
     height: int = 600,
     background: str = "Current",
 ) -> ToolResult:
-    """Save a screenshot of the 3D viewport to a file."""
+    """Save a screenshot of the active view (3D viewport or TechDraw sheet)."""
     from ..utils.viewport import capture_viewport_image, image_to_base64_png
 
     img_bytes = capture_viewport_image(width, height, background)
@@ -6019,7 +6019,9 @@ def _handle_capture_viewport(
 
 CAPTURE_VIEWPORT = ToolDefinition(
     name="capture_viewport",
-    description="Save a screenshot of the 3D viewport to a file.",
+    description=(
+        "Save a screenshot of the active view (3D viewport or TechDraw "
+        "sheet) to a file."),
     category="view",
     parameters=[
         ToolParam("filepath", "string", "Output file path (e.g. /tmp/screenshot.png)"),

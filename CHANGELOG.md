@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`execute_code` no longer fails to restore a document with TechDraw
+  sheets.** A `DrawPage` saved with `KeepUpdated=True` re-projects all its
+  views when the document restores; in console mode that HLR runs
+  synchronously on the main thread, so a heavy view (e.g. an engraved text
+  cut) kept `App.openDocument` inside C++ past the sandbox restore budget and
+  the code was reported as not run. The sandbox and headless children now
+  disable TechDraw's automatic page update (`GlobalUpdateDrawings` and
+  `AllowPageOverride`, process-local only — never written to `user.cfg`) before
+  opening the document copy.
+- **Viewport capture (and auto-capture) now works on TechDraw sheets.** A
+  TechDraw page's active MDI view has no `saveImage` method, so
+  `capture_viewport_image` returned `None` whenever a drawing sheet was in
+  front. When the active view cannot `saveImage`, the active Qt MDI
+  subwindow is grabbed (and scaled to fit the requested dimensions) instead.
+
 ## [0.36.1-alpha] - 2026-12-19
 
 A patch release for the built-in MCP server and for running FreeCAD 1.0.x

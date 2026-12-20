@@ -164,3 +164,75 @@ def test_export_drawing_creates_real_svg_and_pdf(tmp_path, gui_runner):
         "FCAIDim_Top_Height",
     ]
     assert result["dim_sheet_number"] == "1 / 1"
+
+
+def test_capture_viewport_works_on_techdraw_sheet(tmp_path, gui_runner):
+    """The TechDraw MDI page has no saveImage; capture must grab the sheet."""
+    result_file = tmp_path / "capture_result.json"
+    png_path = tmp_path / "sheet.png"
+    svg_path = tmp_path / "sheet.svg"
+    script = tmp_path / "run_capture.py"
+    script.write_text(textwrap.dedent(f"""\
+        import json, os, sys, time, traceback
+        for _name in list(sys.modules):
+            if _name == "freecad_ai" or _name.startswith("freecad_ai."):
+                del sys.modules[_name]
+        sys.path.insert(0, {PROJECT_ROOT!r})
+        result = {{"ok": False, "error": ""}}
+        try:
+            import FreeCAD as App
+            import FreeCADGui as Gui
+            import TechDraw  # noqa: F401
+            doc = App.newDocument("CaptureSheetTest")
+            box = doc.addObject("Part::Box", "Box")
+            box.Length = box.Width = box.Height = 10
+            doc.recompute()
+            from freecad_ai.tools import drawing_tools as dt
+            svg = dt._handle_export_drawing(
+                "svg", {str(svg_path)!r}, objects=["Box"],
+                views=["Front", "Top"], page_name="CaptureSheet")
+            if not svg.success:
+                raise RuntimeError(svg.error)
+            for _ in range(5):
+                Gui.updateGui()
+                time.sleep(0.02)
+            active = Gui.ActiveDocument.ActiveView
+            from freecad_ai.utils.viewport import capture_viewport_image
+            image = capture_viewport_image(400, 300)
+            result.update({{
+                "active_type": type(active).__name__,
+                "has_save_image": hasattr(active, "saveImage"),
+                "image_bytes": len(image) if image else 0,
+                "png_header": bool(
+                    image and image[:8] == b"\\x89PNG\\r\\n\\x1a\\n"),
+            }})
+            if image:
+                with open({str(png_path)!r}, "wb") as f:
+                    f.write(image)
+            result["ok"] = (
+                not result["has_save_image"]
+                and result["image_bytes"] > 0
+                and result["png_header"])
+        except Exception:
+            result["error"] = traceback.format_exc()
+        finally:
+            with open({str(result_file)!r}, "w", encoding="utf-8") as f:
+                json.dump(result, f, indent=2, default=str)
+            sys.stderr.flush()
+            os._exit(0)
+    """))
+    proc = subprocess.run(
+        ["xvfb-run", "-a", gui_runner, str(script)],
+        capture_output=True, timeout=120,
+        env={k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"},
+    )
+    if not result_file.exists():
+        raise RuntimeError(
+            "FreeCAD GUI did not produce results "
+            f"(rc={proc.returncode}): {proc.stderr.decode(errors='replace')[-1500:]}"
+        )
+    result = json.loads(result_file.read_text())
+    assert result.get("ok"), result
+    assert result["has_save_image"] is False
+    assert result["image_bytes"] > 0
+    assert png_path.stat().st_size == result["image_bytes"]
