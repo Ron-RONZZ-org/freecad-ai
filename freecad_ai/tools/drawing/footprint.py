@@ -53,34 +53,45 @@ def format_dimension_text(value, fmt="%.2w"):
 
 
 def text_box_size(kind, value, fmt=None, fontsize=FONT_SIZE_MM,
-                  padding=TEXT_PADDING_MM):
-    """Return the (width, height) of an annotation text box in mm."""
+                  padding=TEXT_PADDING_MM, vertical=None):
+    """Return the (width, height) of an annotation text box in mm.
+
+    ``vertical=None`` derives orientation from the type (``DistanceY`` is
+    rotated).  Diameter/radius callouts take the leader direction; callers
+    pass ``vertical=True`` when the leader is vertical and the text rotates
+    along it.
+    """
     text = format_dimension_text(value, dimension_format(kind, fmt))
     length = max(2.0, TEXT_CHAR_WIDTH_FACTOR * fontsize * len(text))
     width, height = length + 2.0 * padding, fontsize + 2.0 * padding
-    if str(kind) == "DistanceY":
+    if vertical is None:
+        vertical = str(kind) == "DistanceY"
+    if vertical:
         width, height = height, width
     return width, height
 
 
 def text_box(kind, value, fmt, anchor, fontsize=FONT_SIZE_MM,
-             padding=TEXT_PADDING_MM):
+             padding=TEXT_PADDING_MM, vertical=None):
     """Axis-aligned text box (x0, y0, x1, y1) in page mm."""
-    width, height = text_box_size(kind, value, fmt, fontsize, padding)
+    width, height = text_box_size(
+        kind, value, fmt, fontsize, padding, vertical=vertical)
     x, y = anchor
     return (x - width / 2.0, y - height / 2.0,
             x + width / 2.0, y + height / 2.0)
 
 
 def footprint_box(kind, value, fmt, anchor, span=None,
-                  fontsize=FONT_SIZE_MM, padding=TEXT_PADDING_MM):
+                  fontsize=FONT_SIZE_MM, padding=TEXT_PADDING_MM,
+                  vertical=None):
     """Collision footprint including the dimension line along *span*.
 
     ``span`` is (lo, hi) on the measurement axis in page coordinates.  The
     text overhang is folded into the footprint because a short span's label
     is wider (or taller, for rotated ``DistanceY`` text) than the span itself.
     """
-    box = text_box(kind, value, fmt, anchor, fontsize, padding)
+    box = text_box(kind, value, fmt, anchor, fontsize, padding,
+                   vertical=vertical)
     if span is None:
         return box
     lo, hi = sorted((float(span[0]), float(span[1])))

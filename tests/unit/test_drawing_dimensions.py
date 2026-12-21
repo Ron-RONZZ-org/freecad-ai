@@ -6,6 +6,7 @@ import pytest
 
 from freecad_ai.tools.drawing import annotate as da
 from freecad_ai.tools.drawing import check as dc
+from freecad_ai.tools.drawing import footprint as dfp
 from freecad_ai.tools.drawing import spec as ds
 from freecad_ai.tools.drawing.common import parse_dimension_mode
 from freecad_ai.tools.drawing.tools import (
@@ -58,6 +59,16 @@ class TestParseMode:
         assert parse_dimension_mode("none") == "none"
         with pytest.raises(ValueError):
             parse_dimension_mode("bogus")
+
+
+class TestFootprint:
+    def test_vertical_callout_text_swaps_extent(self):
+        horizontal = dfp.text_box_size(
+            "Diameter", 80.0, "⌀%.2w", vertical=False)
+        vertical = dfp.text_box_size(
+            "Diameter", 80.0, "⌀%.2w", vertical=True)
+        assert vertical == (horizontal[1], horizontal[0])
+        assert vertical[1] > vertical[0]
 
 
 class TestSpec:
