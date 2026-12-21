@@ -12,7 +12,11 @@ from .common import (
     _view_local_bbox,
 )
 
-_DIMENSION_PADDING = 8.0
+_DIMENSION_PADDING = 12.0
+# Per-view annotation band reserved when dimensioning is enabled.  Together
+# with normal view spacing this leaves room for dimension lanes/callout
+# columns without pushing them into neighbouring views or the frame.
+_ANNOTATION_MARGIN = 8.0
 
 
 def _projection_sample_points(sources):
@@ -291,18 +295,23 @@ def _plan_projection_layout(page, sources, view_names, projection,
     view_sizes = _projected_view_sizes(sources, view_names)
     frame, title = _template_layout_rects(page)
     areas = _candidate_layout_areas(frame, title)
+    annotation_margin = 0.0
     if dimensions:
         padding = max(padding, _DIMENSION_PADDING)
+        annotation_margin = _ANNOTATION_MARGIN
         spacing_candidates = (14.0, 12.0, 10.0, 8.0)
     else:
         spacing_candidates = (14.0, 12.0, 10.0, 8.0, 5.0, 3.0)
     best = None
     for spacing in spacing_candidates:
         for scale in _scale_candidates(requested_scale):
-            scaled = {name: (w * scale, h * scale)
-                      for name, (w, h) in view_sizes.items()}
+            layout_sizes = {
+                name: (w * scale + 2.0 * annotation_margin,
+                       h * scale + 2.0 * annotation_margin)
+                for name, (w, h) in view_sizes.items()
+            }
             positions, bbox = _layout_view_centers(
-                scaled, view_names, projection, spacing)
+                layout_sizes, view_names, projection, spacing)
             if bbox is None:
                 continue
             width = bbox[2] - bbox[0]
@@ -320,10 +329,13 @@ def _plan_projection_layout(page, sources, view_names, projection,
     if best is None:
         best = (0.001, 3.0, (areas[0] if areas else frame))
     scale, spacing, area = best
-    scaled = {name: (w * scale, h * scale)
-              for name, (w, h) in view_sizes.items()}
+    layout_sizes = {
+        name: (w * scale + 2.0 * annotation_margin,
+               h * scale + 2.0 * annotation_margin)
+        for name, (w, h) in view_sizes.items()
+    }
     positions, _bbox = _spread_layout(
-        scaled, view_names, projection, spacing, area, padding)
+        layout_sizes, view_names, projection, spacing, area, padding)
     return scale, spacing, area, positions
 
 

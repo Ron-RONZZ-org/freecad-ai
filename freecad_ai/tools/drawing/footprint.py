@@ -1,0 +1,135 @@
+"""Shared dimension text footprints in page coordinates.
+
+Placement and checking must agree on the space a dimension annotation
+occupies.  Both modules use the helpers here so a dimension that the placer
+believes is clear is also reported clear by the checker.
+"""
+
+import math
+import re
+
+from .common import mm_value
+
+FONT_SIZE_MM = 5.0
+ARROW_SIZE_MM = 3.5
+LANE_STEP_MM = 8.0
+DIMENSION_GAP_MM = 5.0
+TEXT_PADDING_MM = 0.75
+CLEARANCE_MM = 0.5
+
+TEXT_CHAR_WIDTH_FACTOR = 0.62
+
+_DEFAULT_FORMATS = {
+    "Diameter": "⌀%.2w",
+    "Radius": "R%.2w",
+}
+_DEFAULT_FORMAT = "%.2w"
+
+_NUMBER_TOKEN = re.compile(r"%[-+ 0#]*(\d+)?(?:\.(\d+))?[fweE]")
+
+
+def dimension_format(dim_type, fmt=None):
+    if fmt:
+        return str(fmt)
+    return _DEFAULT_FORMATS.get(str(dim_type or ""), _DEFAULT_FORMAT)
+
+
+def format_dimension_text(value, fmt="%.2w"):
+    """Format a measured value like TechDraw's FormatSpec (``%.2w``)."""
+    fmt = dimension_format("", fmt)
+    number = None
+    if isinstance(value, (int, float)) and math.isfinite(float(value)):
+        number = float(value)
+
+    def replace(match):
+        if number is None:
+            return "?"
+        precision = match.group(2)
+        if precision is not None:
+            return f"{number:.{int(precision)}f}"
+        return f"{number:g}"
+
+    return _NUMBER_TOKEN.sub(replace, fmt)
+
+
+def text_box_size(kind, value, fmt=None, fontsize=FONT_SIZE_MM,
+                  padding=TEXT_PADDING_MM):
+    """Return the (width, height) of an annotation text box in mm."""
+    text = format_dimension_text(value, dimension_format(kind, fmt))
+    length = max(2.0, TEXT_CHAR_WIDTH_FACTOR * fontsize * len(text))
+    width, height = length + 2.0 * padding, fontsize + 2.0 * padding
+    if str(kind) == "DistanceY":
+        width, height = height, width
+    return width, height
+
+
+def text_box(kind, value, fmt, anchor, fontsize=FONT_SIZE_MM,
+             padding=TEXT_PADDING_MM):
+    """Axis-aligned text box (x0, y0, x1, y1) in page mm."""
+    width, height = text_box_size(kind, value, fmt, fontsize, padding)
+    x, y = anchor
+    return (x - width / 2.0, y - height / 2.0,
+            x + width / 2.0, y + height / 2.0)
+
+
+def footprint_box(kind, value, fmt, anchor, span=None,
+                  fontsize=FONT_SIZE_MM, padding=TEXT_PADDING_MM):
+    """Collision footprint including the dimension line along *span*.
+
+    ``span`` is (lo, hi) on the measurement axis in page coordinates.  The
+    text overhang is folded into the footprint because a short span's label
+    is wider (or taller, for rotated ``DistanceY`` text) than the span itself.
+    """
+    box = text_box(kind, value, fmt, anchor, fontsize, padding)
+    if span is None:
+        return box
+    lo, hi = sorted((float(span[0]), float(span[1])))
+    kind = str(kind)
+    if kind == "DistanceX":
+        return (min(box[0], lo), box[1], max(box[2], hi), box[3])
+    if kind == "DistanceY":
+        return (box[0], min(box[1], lo), box[2], max(box[3], hi))
+    return box
+
+
+def boxes_overlap(a, b, clearance=0.0):
+    """True when two axis-aligned boxes are closer than *clearance* mm."""
+    return (a[0] - clearance < b[2] and b[0] - clearance < a[2]
+            and a[1] - clearance < b[3] and b[1] - clearance < a[3])
+
+
+def box_inside(box, rect):
+    return (box[0] >= rect[0] and box[1] >= rect[1]
+            and box[2] <= rect[0] + rect[2]
+            and box[3] <= rect[1] + rect[3])
+
+
+def dimension_fontsize(dim, default=FONT_SIZE_MM):
+    vo = getattr(dim, "ViewObject", None)
+    if vo is not None:
+        value = mm_value(getattr(vo, "Fontsize", None))
+        if value:
+            return value
+    return default
+
+
+def view_page_origin(group, view):
+    """Page coordinates of a projection view's local (0, 0)."""
+    group_x = mm_value(getattr(group, "X", 0.0)) if group else None
+    group_y = mm_value(getattr(group, "Y", 0.0)) if group else None
+    view_x = mm_value(getattr(view, "X", 0.0))
+    view_y = mm_value(getattr(view, "Y", 0.0))
+    return ((group_x or 0.0) + (view_x or 0.0),
+            (group_y or 0.0) + (view_y or 0.0))
+
+
+def dimension_page_anchor(doc, page, dim, view, group=None):
+    """Page-space anchor of a DrawViewDimension's X/Y view-local offset."""
+    if group is None:
+        gname = getattr(page, "FCAIGroupName", "")
+        if gname and hasattr(doc, "getObject"):
+            group = doc.getObject(gname)
+    origin_x, origin_y = view_page_origin(group, view)
+    dim_x = mm_value(getattr(dim, "X", 0.0)) or 0.0
+    dim_y = mm_value(getattr(dim, "Y", 0.0)) or 0.0
+    return origin_x + dim_x, origin_y + dim_y

@@ -380,6 +380,61 @@ class TestAnnotate:
         assert dim.References2D[0][1] == ["Vertex0", "Vertex1"]
         assert dim.FormatSpec == "%.2w"
 
+    def test_callout_columns_are_spaced_by_text_width(self):
+        doc = _Doc()
+        page = _PageObj()
+        view = _make_line_view(
+            "ProjItem", "Front", -40, -25, 40, 25,
+            extra_edges=[_CircleEdge(20, 2, 4), _CircleEdge(12, 2, 3)])
+        group = _GroupObj([view], scale=1.0)
+        page.Views.append(group)
+        manifest, _created = da.apply_dimensions(doc, page, group, "full")
+        assert manifest["placement_warnings"] == []
+        for entry in manifest["created"]:
+            doc.getObject(entry["name"])._raw = entry["value"]
+        report = dc.check_page_dimensions(doc, page, group=group, mode="full")
+        assert not [w for w in report["warnings"] if w["kind"] == "overlap"]
+
+    def test_rotated_y_text_extent_prevents_short_span_collision(self):
+        doc = _Doc()
+        page = _PageObj()
+        view = _make_line_view(
+            "ProjItem", "Front", 0, 0, 100, 60,
+            extra_edges=[
+                _LineEdge((10, 6), (40, 6)),
+                _LineEdge((10, 6), (10, 10)),
+                _LineEdge((10, 16), (40, 16)),
+                _LineEdge((10, 16), (10, 19)),
+            ],
+            extra_verts=[(10, 6), (40, 6), (10, 10),
+                         (10, 16), (40, 16), (10, 19)])
+        group = _GroupObj([view], scale=1.0)
+        page.Views.append(group)
+        manifest, _created = da.apply_dimensions(doc, page, group, "full")
+        assert manifest["counts"]["created"] >= 4
+        assert manifest["placement_warnings"] == []
+        for entry in manifest["created"]:
+            doc.getObject(entry["name"])._raw = entry["value"]
+        report = dc.check_page_dimensions(doc, page, group=group, mode="full")
+        assert not [w for w in report["warnings"] if w["kind"] == "overlap"]
+
+    def test_existing_manual_dimension_is_a_placement_obstacle(self):
+        doc, page, group, view = self._setup()
+        manual = doc.addObject("TechDraw::DrawViewDimension", "UserDim_Front_1")
+        manual.Type = "DistanceX"
+        manual.References2D = [(view, ["Vertex0", "Vertex2"])]
+        manual.FormatSpec = "%.2w"
+        manual.X = 62.0
+        manual.Y = 0.0
+        manual._raw = 123.45
+        page.addView(manual)
+        manifest, _created = da.apply_dimensions(doc, page, group, "full")
+        assert manifest["placement_warnings"] == []
+        for entry in manifest["created"]:
+            doc.getObject(entry["name"])._raw = entry["value"]
+        report = dc.check_page_dimensions(doc, page, group=group, mode="full")
+        assert not [w for w in report["warnings"] if w["kind"] == "overlap"]
+
 
 class TestCheck:
     def _setup(self):
@@ -440,6 +495,15 @@ class TestCheck:
         assert report["ok"] is True
         assert any(w["kind"] == "overlap" for w in report["warnings"])
         assert report["errors"] == []
+
+    def test_dimension_over_a_view_is_a_warning(self):
+        doc, page, group, manifest = self._setup()
+        dim = doc.getObject(manifest["created"][0]["name"])
+        dim.X = 0.0
+        dim.Y = 0.0
+        report = dc.check_page_dimensions(doc, page, group=group, mode="full")
+        assert report["ok"] is True
+        assert any(w["kind"] == "overlap_view" for w in report["warnings"])
 
 
 class TestToolDefinitions:

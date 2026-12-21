@@ -36,6 +36,10 @@ search, optimisation, macro runner, reranker).
     `parse_dimension_mode`, view readiness, circle helper).
   - `layout.py` — template frame/title rects, standard scale selection and
     view layout planning (computed before HLR in one projection pass).
+    Dimensioned layouts reserve an annotation band around each view.
+  - `footprint.py` — shared annotation text/footprint model (rendered value
+    string via `FormatSpec`, rotated `DistanceY` extent, padding, page-space
+    view origin/anchor) used by both placement and the checker.
   - `spec.py` — geometry-derived dimension candidates (`build_dimension_spec`)
     derived from projected view geometry: overall extents (one per model axis
     across views), significant-component feature spans (connected-component
@@ -45,14 +49,19 @@ search, optimisation, macro runner, reranker).
     candidate cap; expected values divide by the group scale. Pure and
     unit-testable (`ViewGeom`/`EdgeGeom`/`DimensionCandidate`).
   - `annotate.py` — creates `DrawViewDimension` objects with the sheet ISO
-    style (font 5 mm, arrow 3.5 mm, ISO oriented), places them in interval-
-    packed lanes on the freer side of each view, marks them `FCAIDimKey`,
+    style (font 5 mm, arrow 3.5 mm, ISO oriented), places them through a
+    global page-space 2-D collision-free placer (view geometry, title block,
+    manual/adopted dimensions and already placed dimensions are obstacles;
+    linear dimensions use both sides with text-aware lane pitch, callouts use
+    text-width-pitched columns/rows on any side), marks them `FCAIDimKey`,
     adopts existing manual dimensions with the same measurement, and replaces
-    previously generated `FCAIDim_*` dimensions idempotently. Also provides
-    `add_manual_dimension` (`UserDim_*` names).
+    previously generated `FCAIDim_*` dimensions idempotently. Placement
+    warnings are reported in the manifest; candidates are never capped. Also
+    provides `add_manual_dimension` (`UserDim_*` names).
   - `check.py` — coverage/value/overlap report: missing, mismatch, corrupt,
-    extras, adopted; overlap and out-of-frame are warnings only (`ok` is
-    true when no missing/mismatch/corrupt errors remain).
+    extras, adopted; warnings for dim-dim `overlap`, `overlap_view`,
+    `overlap_title_block` and `out_of_frame` using the shared footprint model
+    (`ok` is true when no missing/mismatch/corrupt errors remain).
   - `export.py` — `export_drawing` creates a TechDraw page from explicit
     `objects` (requires GUI), fits views, waits for HLR, applies dimensions
     (`dimensions="full"` default; `"overall"` = legacy overall sizes + full
