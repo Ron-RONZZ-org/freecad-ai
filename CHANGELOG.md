@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **TechDraw template lookup tolerates stale AppImage mount paths.** Documents
+  saved from an AppImage store the old `/tmp/.mount_...` template path; layout
+  planning and dimension checks now resolve the stock template by basename
+  under the current FreeCAD resource directory instead of silently falling
+  back to a border-only frame without the title block.
 - **Automatic TechDraw dimensions no longer overlap.** Placement now runs as
   one page-space collision-free pass shared with the checker's footprint
   model: linear dimensions use text-aware lane pitch on either side of a view

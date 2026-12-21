@@ -401,6 +401,33 @@ class TestPageLayoutMath:
         assert dt._format_scale_text(0.2) == "1 : 5"
         assert dt._format_scale_text(2.0) == "2 : 1"
 
+    def test_template_rects_resolve_stale_appimage_mount_path(
+            self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+        template_dir = tmp_path / "Mod" / "TechDraw" / "Templates" / "ISO"
+        template_dir.mkdir(parents=True)
+        svg = template_dir / "A4_Portrait_ISO5457_minimal.svg"
+        svg.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<rect id="drawing_space_frame" x="20" y="10"'
+            ' width="180" height="277"/>'
+            '<rect id="title_block_frame" x="20" y="251"'
+            ' width="180" height="36"/>'
+            '</svg>')
+        monkeypatch.setitem(
+            sys.modules, "FreeCAD",
+            SimpleNamespace(getResourceDir=lambda: str(tmp_path)))
+        template = SimpleNamespace(
+            Template="/tmp/.mount_GONE/usr/share/Mod/TechDraw/Templates/"
+                     "ISO/A4_Portrait_ISO5457_minimal.svg",
+            Width="210.0 mm", Height="297.0 mm")
+        page = SimpleNamespace(Template=template,
+                               PageWidth="210.0 mm",
+                               PageHeight="297.0 mm")
+        frame, title = dl._template_layout_rects(page)
+        assert frame == pytest.approx((20.0, 10.0, 180.0, 277.0))
+        assert title == pytest.approx((20.0, 10.0, 180.0, 36.0))
+
     def test_output_targets_replace_extension_for_multiple_formats(
             self, tmp_config_dir, tmp_path, monkeypatch):
         import freecad_ai.config as config_mod
