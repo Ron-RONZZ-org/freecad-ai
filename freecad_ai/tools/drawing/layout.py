@@ -351,6 +351,35 @@ def _area_for_existing_projection(page, bbox, padding=1.0):
     return max(areas or [frame], key=lambda a: a[2] * a[3])
 
 
+def _resolve_template_svg_path(template_path):
+    """Resolve a saved template path, tolerating stale AppImage mount paths.
+
+    Documents saved from an AppImage store the old ``/tmp/.mount_...`` template
+    path; the same stock template still exists under the current resource dir.
+    """
+    if not template_path:
+        return ""
+    if os.path.isfile(template_path):
+        return template_path
+    name = os.path.basename(template_path)
+    if not name:
+        return ""
+    try:
+        import FreeCAD as App
+        root = os.path.join(
+            App.getResourceDir(), "Mod", "TechDraw", "Templates")
+        for candidate in (os.path.join(root, "ISO", name),
+                          os.path.join(root, name)):
+            if os.path.isfile(candidate):
+                return candidate
+        for dirpath, _dirnames, filenames in os.walk(root):
+            if name in filenames:
+                return os.path.join(dirpath, name)
+    except Exception:
+        pass
+    return ""
+
+
 def _template_layout_rects(page):
     """Return (frame_rect, title_block_rect) in page coordinates (mm).
 
@@ -370,7 +399,8 @@ def _template_layout_rects(page):
     try:
         import xml.etree.ElementTree as ET
         template_path = getattr(template, "Template", "") if template else ""
-        if not template_path or not os.path.isfile(template_path):
+        template_path = _resolve_template_svg_path(template_path)
+        if not template_path:
             return fallback_frame, None
         root = ET.parse(template_path).getroot()
         frame = None

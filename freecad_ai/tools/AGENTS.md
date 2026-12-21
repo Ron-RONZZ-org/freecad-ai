@@ -36,7 +36,9 @@ search, optimisation, macro runner, reranker).
     `parse_dimension_mode`, view readiness, circle helper).
   - `layout.py` — template frame/title rects, standard scale selection and
     view layout planning (computed before HLR in one projection pass).
-    Dimensioned layouts reserve an annotation band around each view.
+    Dimensioned layouts reserve an annotation band around each view. Stock
+    template paths saved from a stale AppImage mount resolve by basename under
+    the current FreeCAD resource directory.
   - `footprint.py` — shared annotation text/footprint model (rendered value
     string via `FormatSpec`, rotated `DistanceY` extent, padding, page-space
     view origin/anchor) used by both placement and the checker.
