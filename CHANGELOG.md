@@ -31,6 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Automatic TechDraw dimensions no longer overlap.** Placement now runs as
+  one page-space collision-free pass shared with the checker's footprint
+  model: linear dimensions use text-aware lane pitch on either side of a view
+  (including rotated `DistanceY` text extents), callouts use text-width-pitched
+  columns/rows, and sibling views, the title block, manual/adopted dimensions
+  and earlier placements are obstacles. Dimensioned layouts also reserve an
+  annotation band around each view. The checker still treats overlap/out-of-frame
+  as non-blocking warnings and now also reports dimension-vs-view and
+  dimension-vs-title-block overlaps.
 - **`execute_code` no longer fails to restore a document with TechDraw
   sheets.** A `DrawPage` saved with `KeepUpdated=True` re-projects all its
   views when the document restores; in console mode that HLR runs

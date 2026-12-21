@@ -7,6 +7,22 @@ from .common import (
     mm_value,
     parse_dimension_mode,
 )
+from .footprint import (
+    ARROW_SIZE_MM,
+    CLEARANCE_MM,
+    DIMENSION_GAP_MM,
+    FONT_SIZE_MM,
+    LANE_STEP_MM,
+    box_inside,
+    boxes_overlap,
+    dimension_fontsize,
+    dimension_format,
+    dimension_page_anchor,
+    footprint_box,
+    text_box,
+    text_box_size,
+    view_page_origin,
+)
 from .layout import _template_layout_rects
 from .spec import (
     build_dimension_spec,
@@ -14,13 +30,12 @@ from .spec import (
     _geometry_points,
 )
 
-FONT_SIZE_MM = 5.0
-ARROW_SIZE_MM = 3.5
-LANE_STEP_MM = 7.0
-DIMENSION_GAP_MM = 5.0
-# Backwards compatible names used by the export layout planner.
+# Backwards compatible names used by callers of the legacy helper.
 _DIMENSION_GAP = DIMENSION_GAP_MM
-_DIMENSION_PADDING = 8.0
+_DIMENSION_PADDING = 12.0
+
+_MAX_LANES = 80
+_MAX_CALLOUT_SLOTS = 40
 
 _ALLOWED_MANUAL_TYPES = (
     "DistanceX", "DistanceY", "Distance", "Diameter", "Radius", "Angle",
@@ -112,39 +127,14 @@ def _geom_bbox(geom):
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def _free_sides(page, group, view, geom, all_geoms):
-    """Free margin (mm) on each side of one view inside its group/frame."""
-    b = _geom_bbox(geom)
-    vx = mm_value(getattr(view, "X", 0.0)) or 0.0
-    vy = mm_value(getattr(view, "Y", 0.0)) or 0.0
-    left, bottom = vx + b[0], vy + b[1]
-    right, top = vx + b[2], vy + b[3]
-    gx = mm_value(getattr(group, "X", 0.0)) or 0.0
-    gy = mm_value(getattr(group, "Y", 0.0)) or 0.0
-    frame, title = _template_layout_rects(page)
-    frame_left = frame[0] - gx
-    frame_bottom = frame[1] - gy
-    frame_right = frame[0] - gx + frame[2]
-    frame_top = frame[1] - gy + frame[3]
-    obstacles = []
-    for other in getattr(group, "Views", []) or []:
-        if other is view:
-            continue
-        ogeom = all_geoms.get(getattr(other, "Name", ""))
-        if ogeom is None:
-            continue
-        ob = _geom_bbox(ogeom)
-        ox = mm_value(getattr(other, "X", 0.0)) or 0.0
-        oy = mm_value(getattr(other, "Y", 0.0)) or 0.0
-        obstacles.append((ox + ob[0], oy + ob[1], ox + ob[2], oy + ob[3]))
-    if title is not None:
-        obstacles.append((
-            title[0] - gx, title[1] - gy,
-            title[0] - gx + title[2], title[1] - gy + title[3]))
-    free_left = left - frame_left
-    free_right = frame_right - right
-    free_below = bottom - frame_bottom
-    free_above = frame_top - top
+def _page_free_sides(bbox, frame, obstacles):
+    """Free margin (mm) on each side of a page-space bbox."""
+    left, bottom, right, top = bbox
+    fx, fy, fw, fh = frame
+    free_left = left - fx
+    free_right = fx + fw - right
+    free_below = bottom - fy
+    free_above = fy + fh - top
     for ob_left, ob_bottom, ob_right, ob_top in obstacles:
         if ob_right <= left:
             free_left = min(free_left, left - ob_right)
@@ -160,88 +150,203 @@ def _free_sides(page, group, view, geom, all_geoms):
     }
 
 
-def _pack_lanes(intervals):
-    """First-fit interval packing; returns (assignments, lane_count)."""
-    lanes = []
-    assignments = {}
-    for key, lo, hi in sorted(intervals, key=lambda item: item[1]):
-        placed = False
-        for index, lane in enumerate(lanes):
-            if all(hi < a or lo > b for a, b in lane):
-                lane.append((lo, hi))
-                assignments[key] = index
-                placed = True
-                break
-        if not placed:
-            lanes.append([(lo, hi)])
-            assignments[key] = len(lanes) - 1
-    return assignments, len(lanes)
+def _obstacle_rects(page, group, view_objs, all_geoms, existing_boxes):
+    """Page-space obstacles: view geometry, title block, existing dims."""
+    frame, title = _template_layout_rects(page)
+    obstacles = []
+    for view_name, view in view_objs.items():
+        geom = all_geoms.get(view_name)
+        if geom is None:
+            continue
+        bbox = _geom_bbox(geom)
+        ox, oy = view_page_origin(group, view)
+        obstacles.append((ox + bbox[0], oy + bbox[1],
+                          ox + bbox[2], oy + bbox[3]))
+    if title is not None:
+        tx, ty, tw, th = title
+        band_top = min(frame[1] + frame[3], ty + th + 20.0)
+        obstacles.append((tx, ty, tx + tw, max(ty + th, band_top)))
+    obstacles.extend(existing_boxes)
+    return frame, obstacles
 
 
-def _text_half_width(cand):
-    # Dimension text is ~6 characters; conservative estimate in mm.
-    return max(3.0, 0.32 * FONT_SIZE_MM * (len(cand.uid) + 4))
+def _slot_is_free(box, frame, obstacles, placed_boxes, require_inside):
+    if require_inside and not box_inside(box, frame):
+        return False
+    for obstacle in obstacles:
+        if boxes_overlap(box, obstacle, CLEARANCE_MM):
+            return False
+    for placed in placed_boxes:
+        if boxes_overlap(box, placed, CLEARANCE_MM):
+            return False
+    return True
 
 
-def _place_candidates(page, group, view, geom, candidates, all_geoms):
-    """Compute (x, y) view-local anchor per candidate using lane packing."""
-    bbox = _geom_bbox(geom)
-    minx, miny, maxx, maxy = bbox
-    free = _free_sides(page, group, view, geom, all_geoms)
-    x_side = "above" if free["above"] > free["below"] else "below"
-    y_side = "left" if free["left"] > free["right"] else "right"
+def _span_page(cand, origin):
+    if not cand.span:
+        return None
+    if cand.kind == "DistanceX":
+        return (origin[0] + cand.span[0], origin[0] + cand.span[1])
+    if cand.kind == "DistanceY":
+        return (origin[1] + cand.span[0], origin[1] + cand.span[1])
+    return None
 
-    x_cands = [c for c in candidates if c.kind == "DistanceX"]
-    y_cands = [c for c in candidates
-               if c.kind == "DistanceY" or c.side == "callout"]
+
+def _place_linear(cand, origin, bbox_page, frame, obstacles, placed_boxes,
+                  free):
+    """Find the nearest free lane on either side of a view for one dim."""
+    kind = cand.kind
+    span = _span_page(cand, origin)
+    box_w, box_h = text_box_size(kind, cand.expected, cand.fmt)
+    if kind == "DistanceX":
+        sides = sorted(("above", "below"), key=lambda s: -free[s])
+        mid = ((span[0] + span[1]) / 2.0 if span
+               else origin[0] + cand.anchor[0])
+    else:
+        sides = sorted(("left", "right"), key=lambda s: -free[s])
+        mid = ((span[0] + span[1]) / 2.0 if span
+               else origin[1] + cand.anchor[1])
+
+    for require_inside in (True, False):
+        for side in sides:
+            for lane in range(_MAX_LANES):
+                offset = DIMENSION_GAP_MM + lane * LANE_STEP_MM
+                if kind == "DistanceX":
+                    x = mid
+                    if side == "above":
+                        y = bbox_page[3] + offset
+                    else:
+                        y = bbox_page[1] - offset
+                else:
+                    y = mid
+                    if side == "left":
+                        x = bbox_page[0] - offset
+                    else:
+                        x = bbox_page[2] + offset
+                anchor = (x, y)
+                box = footprint_box(kind, cand.expected, cand.fmt, anchor,
+                                    span=span)
+                if _slot_is_free(box, frame, obstacles, placed_boxes,
+                                 require_inside):
+                    return (x - origin[0], y - origin[1]), box
+    return None, None
+
+
+def _callout_pitches(candidates):
+    widths = []
+    heights = []
+    for cand in candidates:
+        if cand.side != "callout":
+            continue
+        width, height = text_box_size(cand.kind, cand.expected, cand.fmt)
+        widths.append(width)
+        heights.append(height)
+    col_pitch = (max(widths) if widths else 18.0) + 3.0
+    row_pitch = max(8.0, (max(heights) if heights else 6.5) + 2.0)
+    return col_pitch, row_pitch
+
+
+def _place_callout(cand, origin, bbox_page, frame, obstacles, placed_boxes,
+                   free, col_pitch, row_pitch):
+    """Place a diameter/radius label outside the view on a free side."""
+    cx = origin[0] + cand.anchor[0]
+    cy = origin[1] + cand.anchor[1]
+    box_w, box_h = text_box_size(cand.kind, cand.expected, cand.fmt)
+    sides = sorted(("right", "left", "above", "below"),
+                   key=lambda s: -free.get(s, 0.0))
+
+    for require_inside in (True, False):
+        for side in sides:
+            for slot in range(_MAX_CALLOUT_SLOTS):
+                if side in ("right", "left"):
+                    sign = 1.0 if side == "right" else -1.0
+                    edge = bbox_page[2] if side == "right" else bbox_page[0]
+                    x = edge + sign * (DIMENSION_GAP_MM + box_w / 2.0
+                                       + slot * col_pitch)
+                    y = cy
+                else:
+                    sign = 1.0 if side == "above" else -1.0
+                    edge = bbox_page[3] if side == "above" else bbox_page[1]
+                    y = edge + sign * (DIMENSION_GAP_MM + box_h / 2.0
+                                       + slot * row_pitch)
+                    x = cx
+                anchor = (x, y)
+                box = text_box(cand.kind, cand.expected, cand.fmt, anchor)
+                if _slot_is_free(box, frame, obstacles, placed_boxes,
+                                 require_inside):
+                    return (x - origin[0], y - origin[1]), box
+    return None, None
+
+
+def _plan_page_placements(page, group, view_objs, all_geoms,
+                          candidates_by_view, existing_boxes):
+    """Globally place every candidate in page space without collisions."""
+    frame, obstacles = _obstacle_rects(
+        page, group, view_objs, all_geoms, existing_boxes)
+    states = {}
+    for view_name, view in view_objs.items():
+        geom = all_geoms.get(view_name)
+        if geom is None:
+            continue
+        origin = view_page_origin(group, view)
+        local = _geom_bbox(geom)
+        page_bbox = (origin[0] + local[0], origin[1] + local[1],
+                     origin[0] + local[2], origin[1] + local[3])
+        states[view_name] = {
+            "origin": origin, "bbox": page_bbox,
+            "free": _page_free_sides(page_bbox, frame, obstacles),
+        }
+
+    jobs = []
+    order = 0
+    for view_name, (_view, _geom, cand_list) in candidates_by_view.items():
+        for cand in cand_list:
+            jobs.append({"cand": cand, "view_name": view_name,
+                         "order": order})
+            order += 1
+
+    def _job_key(job):
+        cand = job["cand"]
+        if (cand.kind in ("DistanceX", "DistanceY")
+                and cand.side != "callout"):
+            span = cand.span[1] - cand.span[0] if cand.span else 0.0
+            return (0, abs(span), job["order"])
+        return (1, 0.0, job["order"])
+
+    jobs.sort(key=_job_key)
 
     placements = {}
-    x_intervals = []
-    for c in x_cands:
-        lo, hi = c.span if c.span else (minx, maxx)
-        pad = _text_half_width(c)
-        x_intervals.append((c.key, lo - pad, hi + pad))
-    x_lanes, _ = _pack_lanes(x_intervals)
-    for c in x_cands:
-        lo, hi = c.span if c.span else (minx, maxx)
-        lane = x_lanes.get(c.key, 0)
-        x = (lo + hi) / 2.0
-        if x_side == "above":
-            y = maxy + DIMENSION_GAP_MM + lane * LANE_STEP_MM
+    placed_boxes = []
+    warnings = []
+    for job in jobs:
+        cand = job["cand"]
+        state = states.get(job["view_name"])
+        if state is None:
+            continue
+        origin = state["origin"]
+        if cand.side == "callout":
+            col_pitch, row_pitch = _callout_pitches(
+                candidates_by_view[job["view_name"]][2])
+            local, box = _place_callout(
+                cand, origin, state["bbox"], frame, obstacles, placed_boxes,
+                state["free"], col_pitch, row_pitch)
         else:
-            y = miny - DIMENSION_GAP_MM - lane * LANE_STEP_MM
-        placements[c.key] = (x, y)
-
-    y_intervals = []
-    for c in y_cands:
-        if c.side == "callout":
-            cx, cy = c.anchor
-            if c.kind == "Diameter":
-                r_view = (c.expected / 2.0) * geom.scale
-            else:
-                r_view = c.expected * geom.scale
-            item = (cy - r_view, cy + r_view)
-            pad = FONT_SIZE_MM * 0.5
-        else:
-            lo, hi = c.span if c.span else (miny, maxy)
-            item = (lo, hi)
-            pad = FONT_SIZE_MM * 0.5
-        y_intervals.append((c.key, item[0] - pad, item[1] + pad))
-    y_lanes, _ = _pack_lanes(y_intervals)
-    for c in y_cands:
-        lane = y_lanes.get(c.key, 0)
-        if y_side == "left":
-            x = minx - DIMENSION_GAP_MM - lane * LANE_STEP_MM
-        else:
-            x = maxx + DIMENSION_GAP_MM + lane * LANE_STEP_MM
-        if c.side == "callout":
-            y = c.anchor[1]
-        elif c.span:
-            y = (c.span[0] + c.span[1]) / 2.0
-        else:
-            y = c.anchor[1]
-        placements[c.key] = (x, y)
-    return placements
+            local, box = _place_linear(
+                cand, origin, state["bbox"], frame, obstacles, placed_boxes,
+                state["free"])
+        if local is None:
+            local = cand.anchor
+            box = footprint_box(cand.kind, cand.expected, cand.fmt,
+                                (origin[0] + local[0], origin[1] + local[1]),
+                                span=_span_page(cand, origin))
+            warnings.append({
+                "view": cand.view_name, "key": cand.key,
+                "kind": "unplaced",
+                "message": "no collision-free placement slot found",
+            })
+        placements[cand.key] = local
+        placed_boxes.append(box)
+    return placements, warnings
 
 
 def _dimension_value(dim):
@@ -277,6 +382,26 @@ def _values_close(a, b):
     if a is None or b is None:
         return False
     return abs(a - b) <= max(0.05, 0.005 * abs(b))
+
+
+def _existing_dimension_boxes(doc, page, group, existing_info, view_objs):
+    """Page-space text boxes of manual/adopted dimensions already on sheet."""
+    boxes = []
+    for info in existing_info:
+        dim = info["dim"]
+        view = view_objs.get(info["view"])
+        if view is None and hasattr(doc, "getObject"):
+            view = doc.getObject(info["view"])
+        if view is None:
+            continue
+        anchor = dimension_page_anchor(
+            doc, page, dim, view, group=group)
+        dim_type = str(getattr(dim, "Type", "") or info["type"])
+        fmt = dimension_format(dim_type, getattr(dim, "FormatSpec", None))
+        boxes.append(text_box(
+            dim_type, info.get("value"), fmt, anchor,
+            fontsize=dimension_fontsize(dim)))
+    return boxes
 
 
 def apply_dimensions(doc, page, group, mode="full", spacing=14.0,
@@ -353,9 +478,12 @@ def apply_dimensions(doc, page, group, mode="full", spacing=14.0,
         by_view.setdefault(cand.view_name, (view, all_geoms[cand.view_name],
                                             []))[2].append(cand)
 
+    existing_boxes = _existing_dimension_boxes(
+        doc, page, group, existing_info, view_objs)
+    placements, placement_warnings = _plan_page_placements(
+        page, group, view_objs, all_geoms, by_view, existing_boxes)
+
     for view_name, (view, geom, cand_list) in by_view.items():
-        placements = _place_candidates(page, group, view, geom, cand_list,
-                                       all_geoms)
         for cand in cand_list:
             x, y = placements.get(cand.key, cand.anchor)
             name = f"{DIMENSION_PREFIX}_{cand.view_type}_{cand.uid}"
@@ -392,6 +520,7 @@ def apply_dimensions(doc, page, group, mode="full", spacing=14.0,
         "created": created,
         "adopted": adopted,
         "unresolved": unresolved,
+        "placement_warnings": placement_warnings,
         "counts": {
             "candidates": len(candidates),
             "created": len(created),

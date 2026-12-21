@@ -44,12 +44,15 @@ template, title block, and collision-free layout.
      dimension check before exporting. `"overall"` adds only overall sizes +
      full-circle diameters; `"none"` adds none. Missing/mismatched dimensions
      block export unless `allow_incomplete=true`; overlap/out-of-frame
-     findings are non-blocking warnings in `data.dimension_check`.
-     Isometric views are not dimensioned.
+     findings are non-blocking warnings in `data.dimension_check`. Automatic
+     placement is collision-free against views, the title block, manual
+     dimensions and other annotations, and dimensioned layouts reserve space
+     around each view. Isometric views are not dimensioned.
 3. Dimension an EXISTING page with `dimension_drawing(page)` (replaces the
    generated set, adopts manual dimensions with the same measurement) and
    inspect it with `check_drawing(page)` (errors = missing/mismatch/corrupt;
-   warnings = overlap/out-of-frame). Add a single annotation with
+   warnings = overlap/overlap_view/overlap_title_block/out-of-frame). Add a
+   single annotation with
    `add_dimension(page, view, type, references)` — never hand-write
    `TechDraw::DrawViewDimension` objects or pick vertex indexes in
    `execute_code`. Use `preview_drawing(page)` to view the sheet.

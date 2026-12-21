@@ -5,7 +5,20 @@ from .common import (
     mm_value,
     parse_dimension_mode,
 )
-from .spec import build_dimension_spec, view_geometry_from_view
+from .footprint import (
+    box_inside,
+    boxes_overlap,
+    dimension_fontsize,
+    dimension_format,
+    dimension_page_anchor,
+    text_box,
+    view_page_origin,
+)
+from .spec import (
+    build_dimension_spec,
+    view_geometry_from_view,
+    _geometry_points,
+)
 from .layout import _template_layout_rects
 
 _TYPE_FAMILY = {
@@ -15,8 +28,6 @@ _TYPE_FAMILY = {
     "Diameter": ("Diameter",),
     "Radius": ("Radius",),
 }
-
-_FONT_DEFAULT = 5.0
 
 
 _NO_VALUE = object()
@@ -52,47 +63,33 @@ def _values_close(a, b):
 
 
 def _dim_fontsize(dim):
-    vo = getattr(dim, "ViewObject", None)
-    if vo is not None:
-        value = mm_value(getattr(vo, "Fontsize", None))
-        if value:
-            return value
-    return _FONT_DEFAULT
+    return dimension_fontsize(dim)
 
 
-def _dim_page_anchor(doc, page, dim, view):
+def _dim_page_anchor(doc, page, dim, view, group=None):
     """Approximate dimension text anchor in page coordinates (mm)."""
-    group = None
-    gname = getattr(page, "FCAIGroupName", "")
-    if gname:
-        group = doc.getObject(gname) if hasattr(doc, "getObject") else None
-    group_x = mm_value(getattr(group, "X", 0.0)) or 0.0 if group else 0.0
-    group_y = mm_value(getattr(group, "Y", 0.0)) or 0.0 if group else 0.0
-    view_x = mm_value(getattr(view, "X", 0.0)) or 0.0
-    view_y = mm_value(getattr(view, "Y", 0.0)) or 0.0
-    dim_x = mm_value(getattr(dim, "X", 0.0)) or 0.0
-    dim_y = mm_value(getattr(dim, "Y", 0.0)) or 0.0
-    return group_x + view_x + dim_x, group_y + view_y + dim_y
+    return dimension_page_anchor(doc, page, dim, view, group=group)
 
 
 def _estimated_box(dim, value, anchor):
-    font = _dim_fontsize(dim)
-    text = f"{value:.2f}" if isinstance(value, (int, float)) else ""
-    length = max(3.0, 0.62 * font * max(2, len(text)))
-    # DistanceY dimension text is drawn rotated along the vertical
-    # dimension line, so its extent is swapped.
-    if str(getattr(dim, "Type", "")) == "DistanceY":
-        width, height = font, length
-    else:
-        width, height = length, font
-    x, y = anchor
-    return (x - width / 2.0, y - height / 2.0,
-            x + width / 2.0, y + height / 2.0)
+    kind = str(getattr(dim, "Type", ""))
+    fmt = dimension_format(kind, getattr(dim, "FormatSpec", None))
+    return text_box(kind, value, fmt, anchor,
+                    fontsize=_dim_fontsize(dim))
 
 
 def _boxes_overlap(a, b, tol=0.5):
-    return (a[0] + tol < b[2] and b[0] + tol < a[2]
-            and a[1] + tol < b[3] and b[1] + tol < a[3])
+    return boxes_overlap(a, b, clearance=-tol)
+
+
+def _geom_page_bbox(geom, view, group):
+    pts = _geometry_points(geom)
+    if not pts:
+        return None
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    ox, oy = view_page_origin(group, view)
+    return (ox + min(xs), oy + min(ys), ox + max(xs), oy + max(ys))
 
 
 def _resolve_group(doc, page):
@@ -257,34 +254,62 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
         if not info["used"] and info["view"] in view_names
     ]
 
-    # --- warnings: overlap and out-of-frame (estimated text boxes) ---
+    # --- warnings: overlap and out-of-frame (shared text footprints) ---
     warnings = []
     boxes = []
     for info in dim_infos:
         if info["view"] not in view_by_name:
             continue
         view = view_by_name[info["view"]]
-        anchor = _dim_page_anchor(doc, page, info["dim"], view)
+        anchor = _dim_page_anchor(doc, page, info["dim"], view, group=group)
         box = _estimated_box(info["dim"], info["value"], anchor)
-        boxes.append((info["name"], box, anchor))
+        boxes.append((info["name"], info["view"], box, anchor))
     for i in range(len(boxes)):
         for j in range(i + 1, len(boxes)):
-            if _boxes_overlap(boxes[i][1], boxes[j][1]):
+            if _boxes_overlap(boxes[i][2], boxes[j][2]):
                 warnings.append({
                     "kind": "overlap",
                     "dims": [boxes[i][0], boxes[j][0]],
-                    "boxes": [[round(c, 2) for c in boxes[i][1]],
-                              [round(c, 2) for c in boxes[j][1]]],
+                    "boxes": [[round(c, 2) for c in boxes[i][2]],
+                              [round(c, 2) for c in boxes[j][2]]],
                 })
+
+    view_boxes = []
+    for geom in geoms:
+        view = view_by_name.get(geom.name)
+        if view is None:
+            continue
+        vbox = _geom_page_bbox(geom, view, group)
+        if vbox is not None:
+            view_boxes.append((geom.name, vbox))
+    for name, _dim_view, box, _anchor in boxes:
+        for view_name, vbox in view_boxes:
+            if _boxes_overlap(box, vbox, tol=0.25):
+                warnings.append({
+                    "kind": "overlap_view",
+                    "dim": name, "view": view_name,
+                    "box": [round(c, 2) for c in box],
+                    "view_box": [round(c, 2) for c in vbox],
+                })
+                break
+
     try:
-        frame, _title = _template_layout_rects(page)
+        frame, title = _template_layout_rects(page)
     except Exception:
-        frame = None
+        frame, title = None, None
+    if frame is not None and title is not None:
+        tx, ty, tw, th = title
+        band_top = min(frame[1] + frame[3], ty + th + 20.0)
+        title_box = (tx, ty, tx + tw, max(ty + th, band_top))
+        for name, _dim_view, box, _anchor in boxes:
+            if _boxes_overlap(box, title_box, tol=0.25):
+                warnings.append({
+                    "kind": "overlap_title_block", "dim": name,
+                    "box": [round(c, 2) for c in box],
+                })
     if frame is not None:
-        fx0, fy0, fw, fh = frame
-        for name, box, anchor in boxes:
-            if (box[0] < fx0 or box[1] < fy0
-                    or box[2] > fx0 + fw or box[3] > fy0 + fh):
+        for name, _dim_view, box, anchor in boxes:
+            if not box_inside(box, frame):
                 warnings.append({
                     "kind": "out_of_frame", "dim": name,
                     "anchor": [round(anchor[0], 2), round(anchor[1], 2)],

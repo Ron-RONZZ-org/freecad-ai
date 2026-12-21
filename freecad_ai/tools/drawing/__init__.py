@@ -4,6 +4,7 @@ Submodules:
 - ``common``   shared helpers/constants
 - ``layout``   template areas, scale selection and view layout
 - ``spec``     geometry-derived dimension candidates (pure, testable)
+- ``footprint`` shared annotation text/footprint model for placement/checking
 - ``annotate`` dimension creation, styling, placement and reconciliation
 - ``check``    coverage/value/overlap verification report
 - ``export``   page creation, projection wait and SVG/PDF/preview export
