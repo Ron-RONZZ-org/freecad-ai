@@ -238,11 +238,14 @@ def _callout_pitches(candidates):
     for cand in candidates:
         if cand.side != "callout":
             continue
-        width, height = text_box_size(cand.kind, cand.expected, cand.fmt)
+        width, _ = text_box_size(
+            cand.kind, cand.expected, cand.fmt, vertical=False)
+        _, height = text_box_size(
+            cand.kind, cand.expected, cand.fmt, vertical=True)
         widths.append(width)
         heights.append(height)
     col_pitch = (max(widths) if widths else 18.0) + 3.0
-    row_pitch = max(8.0, (max(heights) if heights else 6.5) + 2.0)
+    row_pitch = max(8.0, (max(heights) if heights else 18.0) + 3.0)
     return col_pitch, row_pitch
 
 
@@ -251,12 +254,14 @@ def _place_callout(cand, origin, bbox_page, frame, obstacles, placed_boxes,
     """Place a diameter/radius label outside the view on a free side."""
     cx = origin[0] + cand.anchor[0]
     cy = origin[1] + cand.anchor[1]
-    box_w, box_h = text_box_size(cand.kind, cand.expected, cand.fmt)
     sides = sorted(("right", "left", "above", "below"),
                    key=lambda s: -free.get(s, 0.0))
 
     for require_inside in (True, False):
         for side in sides:
+            vertical = side in ("above", "below")
+            box_w, box_h = text_box_size(
+                cand.kind, cand.expected, cand.fmt, vertical=vertical)
             for slot in range(_MAX_CALLOUT_SLOTS):
                 if side in ("right", "left"):
                     sign = 1.0 if side == "right" else -1.0
@@ -271,7 +276,8 @@ def _place_callout(cand, origin, bbox_page, frame, obstacles, placed_boxes,
                                        + slot * row_pitch)
                     x = cx
                 anchor = (x, y)
-                box = text_box(cand.kind, cand.expected, cand.fmt, anchor)
+                box = text_box(cand.kind, cand.expected, cand.fmt, anchor,
+                               vertical=vertical)
                 if _slot_is_free(box, frame, obstacles, placed_boxes,
                                  require_inside):
                     return (x - origin[0], y - origin[1]), box

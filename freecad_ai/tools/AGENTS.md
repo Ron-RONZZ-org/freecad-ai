@@ -55,7 +55,8 @@ search, optimisation, macro runner, reranker).
     global page-space 2-D collision-free placer (view geometry, title block,
     manual/adopted dimensions and already placed dimensions are obstacles;
     linear dimensions use both sides with text-aware lane pitch, callouts use
-    text-width-pitched columns/rows on any side), marks them `FCAIDimKey`,
+    text-width-pitched columns/rows on any side with vertical-leader text
+    orientation), marks them `FCAIDimKey`,
     adopts existing manual dimensions with the same measurement, and replaces
     previously generated `FCAIDim_*` dimensions idempotently. Placement
     warnings are reported in the manifest; candidates are never capped. Also

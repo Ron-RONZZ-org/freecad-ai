@@ -71,11 +71,42 @@ def _dim_page_anchor(doc, page, dim, view, group=None):
     return dimension_page_anchor(doc, page, dim, view, group=group)
 
 
-def _estimated_box(dim, value, anchor):
+def _estimated_box(dim, value, anchor, vertical=None):
     kind = str(getattr(dim, "Type", ""))
     fmt = dimension_format(kind, getattr(dim, "FormatSpec", None))
     return text_box(kind, value, fmt, anchor,
-                    fontsize=_dim_fontsize(dim))
+                    fontsize=_dim_fontsize(dim), vertical=vertical)
+
+
+def _callout_text_vertical(kind, refs, view, geom, anchor, group):
+    """Infer rotated callout text orientation from leader direction."""
+    if kind not in ("Diameter", "Radius"):
+        return None
+    if geom is not None:
+        for ref in refs or []:
+            if not ref.startswith("Edge"):
+                continue
+            try:
+                index = int(ref[4:])
+            except ValueError:
+                continue
+            for edge in geom.edges:
+                if edge.index != index or not edge.center:
+                    continue
+                ox, oy = view_page_origin(group, view)
+                cx = ox + edge.center[0]
+                cy = oy + edge.center[1]
+                dx = anchor[0] - cx
+                dy = anchor[1] - cy
+                if abs(dx) > 1e-6 or abs(dy) > 1e-6:
+                    return abs(dy) > abs(dx)
+        vbox = _geom_page_bbox(geom, view, group)
+        if vbox is not None:
+            if anchor[0] < vbox[0] or anchor[0] > vbox[2]:
+                return False
+            if anchor[1] < vbox[1] or anchor[1] > vbox[3]:
+                return True
+    return False
 
 
 def _boxes_overlap(a, b, tol=0.5):
@@ -130,6 +161,7 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
     geoms = [view_geometry_from_view(v, group_scale)
              for v in (getattr(group, "Views", []) or [])]
     view_names = {geom.name for geom in geoms}
+    geom_by_name = {geom.name: geom for geom in geoms}
     view_by_name = {str(getattr(v, "Name", "")): v
                     for v in (getattr(group, "Views", []) or [])}
     candidates = build_dimension_spec(geoms, mode)
@@ -262,7 +294,11 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
             continue
         view = view_by_name[info["view"]]
         anchor = _dim_page_anchor(doc, page, info["dim"], view, group=group)
-        box = _estimated_box(info["dim"], info["value"], anchor)
+        vertical = _callout_text_vertical(
+            info["type"], info["refs"], view,
+            geom_by_name.get(info["view"]), anchor, group)
+        box = _estimated_box(info["dim"], info["value"], anchor,
+                             vertical=vertical)
         boxes.append((info["name"], info["view"], box, anchor))
     for i in range(len(boxes)):
         for j in range(i + 1, len(boxes)):
