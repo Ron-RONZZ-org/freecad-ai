@@ -36,16 +36,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   planning and dimension checks now resolve the stock template by basename
   under the current FreeCAD resource directory instead of silently falling
   back to a border-only frame without the title block.
-- **Automatic TechDraw dimensions no longer overlap.** Placement now runs as
-  one page-space collision-free pass shared with the checker's footprint
-  model: linear dimensions use text-aware lane pitch on either side of a view
-  (including rotated `DistanceY` text extents), callouts use text-width-pitched
-  columns/rows (rotating their footprint when the leader is vertical, as
-  TechDraw renders the text along the leader), and sibling views, the title
-  block, manual/adopted dimensions and earlier placements are obstacles.
-  Dimensioned layouts also reserve an annotation band around each view. The
-  checker still treats overlap/out-of-frame as non-blocking warnings and now
-  also reports dimension-vs-view and dimension-vs-title-block overlaps.
+- **Automatic TechDraw dimensions no longer overlap.** Placement now uses a
+  conflict-aware simulated-annealing solver over full page-space annotation
+  geometry: text boxes, callout leaders (including the diameter corridor),
+  extension lines and dimension lines; linear candidates include calibrated
+  text-to-dimension-line offsets and along-line label shifts, and callouts use
+  radial leader candidates with a bounded leader length. The checker shares
+  the same geometry and reports `leader_crosses_text`, `line_crosses_text` and
+  `line_crosses_line` in addition to text overlaps/view/title/out-of-frame
+  warnings. `export_drawing` and `dimension_drawing` accept
+  `density_policy="auto"` (default: enlarge an unpinned ISO template,
+  including portrait→landscape fallback, then reduce scale when hard overlaps
+  remain) and `allow_overlap` (default true; set false to block export on hard
+  overlaps). Collision primitives and candidate-ring ideas adapted from
+  TechDraw Studio (MIT) with notices in
+  `freecad_ai/tools/drawing/THIRD_PARTY_NOTICES.md`.
 - **`execute_code` no longer fails to restore a document with TechDraw
   sheets.** A `DrawPage` saved with `KeepUpdated=True` re-projects all its
   views when the document restores; in console mode that HLR runs

@@ -19,6 +19,7 @@ from .common import (
 )
 from . import annotate as _annotate
 from . import check as _check
+from . import density as _density
 from . import layout as _layout
 from .preview import render_page_preview
 
@@ -337,6 +338,41 @@ def _coerce_bool(value, default=False):
     return default
 
 
+def _wait_for_scale_update(doc, group, before_boxes, factor, timeout=60.0):
+    """Wait for TechDraw HLR geometry to reflect a view-scale change."""
+    if not before_boxes or abs(factor - 1.0) <= 1e-9:
+        return
+    import time
+    try:
+        from ...ui.compat import QtWidgets
+    except ImportError:
+        QtWidgets = None
+    from .common import view_local_bbox
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if QtWidgets is not None:
+            QtWidgets.QApplication.processEvents()
+        ready = True
+        for view in (getattr(group, "Views", []) or []):
+            before = before_boxes.get(getattr(view, "Name", ""))
+            current = view_local_bbox(view)
+            if before is None or current is None:
+                ready = False
+                break
+            tw = (before[2] - before[0]) * abs(factor)
+            th = (before[3] - before[1]) * abs(factor)
+            cw = current[2] - current[0]
+            ch = current[3] - current[1]
+            if (abs(cw - tw) > max(0.1, abs(tw) * 0.03)
+                    or abs(ch - th) > max(0.1, abs(th) * 0.03)):
+                ready = False
+                break
+        if ready:
+            return
+        time.sleep(0.05)
+        doc.recompute()
+
+
 def _handle_export_drawing(
     format: str = "",
     filename: str = "",
@@ -350,6 +386,8 @@ def _handle_export_drawing(
     formats: list | None = None,
     dimensions="full",
     allow_incomplete: bool = False,
+    allow_overlap: bool = True,
+    density_policy: str = "auto",
     preview: bool = True,
 ) -> ToolResult:
     """Create a native TechDraw page, dimension it and export it."""
@@ -428,7 +466,12 @@ def _handle_export_drawing(
         mode = parse_dimension_mode(dimensions)
     except ValueError as exc:
         return ToolResult(success=False, output="", error=str(exc))
+    try:
+        density_policy = _density.parse_density_policy(density_policy)
+    except ValueError as exc:
+        return ToolResult(success=False, output="", error=str(exc))
     allow_incomplete = _coerce_bool(allow_incomplete, False)
+    allow_overlap = _coerce_bool(allow_overlap, True)
     preview = _coerce_bool(preview, True)
 
     def do(doc):
@@ -453,6 +496,10 @@ def _handle_export_drawing(
         from ..progress import report_progress
 
         reused = _find_reusable_page(doc, key, sources, view_names)
+        final_template_path = template_path
+        attempts_used = []
+        dimension_manifest = None
+        dimension_report = None
         if reused is not None:
             page, group = reused
             report_progress("Reusing ready TechDraw projections (no recompute)")
@@ -475,6 +522,7 @@ def _handle_export_drawing(
                 _wait_for_projections(group)
             _layout._layout_projection_page(doc, page, group)
             dim_spacing = _mm_value(getattr(group, "spacingX", 14.0)) or 14.0
+            layout_scale = _mm_value(getattr(group, "Scale", scale)) or scale
         else:
             page = doc.addObject("TechDraw::DrawPage", page_label)
             page.Label = page_label
@@ -508,30 +556,146 @@ def _handle_export_drawing(
             _layout._layout_projection_page(doc, page, group, area)
             dim_spacing = spacing
 
-        dimension_manifest = None
-        dimension_report = None
-        if mode != "none":
-            dimension_manifest, created_dims = _annotate.apply_dimensions(
-                doc, page, group, mode=mode, spacing=dim_spacing)
-            if created_dims:
+        template_pinned = bool((template or "").strip())
+        template_variants = _density.template_escalation(
+            template_path,
+            allow_enlarge=(density_policy == "auto"
+                           and not template_pinned))
+        template_pos = 0
+        current_template = template_variants[0]
+        current_requested_scale = float(scale)
+        scale_round = 0
+        while True:
+            dimension_manifest = None
+            dimension_report = None
+            if mode != "none":
+                dimension_manifest, created_dims = _annotate.apply_dimensions(
+                    doc, page, group, mode=mode, spacing=dim_spacing)
+                if created_dims:
+                    doc.recompute()
+                dimension_report = _check.check_page_dimensions(
+                    doc, page, group=group, mode=mode)
+            hard_warnings = _density.hard_overlap_warnings(
+                dimension_manifest, dimension_report)
+            attempt = {
+                "template": current_template,
+                "requested_scale": float(current_requested_scale),
+                "layout_scale": float(layout_scale),
+                "hard_overlaps": len(hard_warnings),
+            }
+            if reused is not None:
+                attempt["reused"] = True
+            attempts_used.append(attempt)
+            if not (mode != "none" and density_policy == "auto"
+                    and hard_warnings and len(attempts_used) < 5):
+                final_template_path = current_template
+                break
+            can_template = template_pos + 1 < len(template_variants)
+            smaller = None if can_template else _density.next_smaller_scale(
+                layout_scale, current_requested_scale)
+            if not can_template and (smaller is None or scale_round >= 2):
+                final_template_path = current_template
+                break
+            report_progress(
+                f"Escalating sheet density: {len(hard_warnings)} overlap(s); "
+                + (f"trying {os.path.basename(template_variants[template_pos + 1])}"
+                   if can_template
+                   else f"reducing scale to "
+                        f"{_layout._format_scale_text(smaller)}")
+                + "...")
+            if mode != "none":
+                _annotate.remove_auto_dimensions(doc, page)
+            if can_template:
+                template_pos += 1
+                next_template = template_variants[template_pos]
+                page.Template.Template = next_template
+                _apply_title_block(page.Template, title_block)
+                _clear_template_placeholders(
+                    page.Template,
+                    title_block.keys() if isinstance(title_block, dict) else (),
+                    page_label)
                 doc.recompute()
-            dimension_report = _check.check_page_dimensions(
-                doc, page, group=group, mode=mode)
-            if not dimension_report.get("ok") and not allow_incomplete:
-                errors = dimension_report.get("errors", [])
-                detail = "; ".join(
-                    str(e.get("description") or e.get("kind") or "?")
-                    for e in errors[:8])
-                return ToolResult(
-                    success=False, output="",
-                    error=(
-                        f"Dimension check failed for {page.Label}: "
-                        f"{len(errors)} issue(s): {detail}. Pass "
-                        f"allow_incomplete=true to export anyway."
-                    ),
-                    data={"dimension_check": dimension_report,
-                          "dimensions": dimension_manifest},
-                )
+                _show_and_update_page(page)
+                _layout._layout_projection_page(doc, page, group)
+                _layout._set_template_scale_text(
+                    getattr(page, "Template", None), layout_scale)
+                current_template = next_template
+                current_requested_scale = float(scale)
+            else:
+                scale_round += 1
+                old_scale = float(layout_scale)
+                from .common import view_local_bbox
+                before_boxes = {
+                    getattr(view, "Name", ""): view_local_bbox(view)
+                    for view in (getattr(group, "Views", []) or [])
+                }
+                new_scale, new_spacing, new_area, new_positions = \
+                    _layout._plan_projection_layout(
+                        page, sources, view_names, projection, smaller,
+                        dimensions=(mode != "none"))
+                group.Scale = float(new_scale)
+                try:
+                    group.spacingX = float(new_spacing)
+                    group.spacingY = float(new_spacing)
+                except Exception:
+                    pass
+                for view in (getattr(group, "Views", []) or []):
+                    center = new_positions.get(str(getattr(view, "Type", "")))
+                    if center is not None:
+                        try:
+                            view.X = float(center[0])
+                            view.Y = float(center[1])
+                        except Exception:
+                            pass
+                    try:
+                        view.touch()
+                    except Exception:
+                        pass
+                doc.recompute()
+                _wait_for_scale_update(
+                    doc, group, before_boxes, new_scale / old_scale)
+                _show_and_update_page(page)
+                _layout._layout_projection_page(doc, page, group, new_area)
+                layout_scale = new_scale
+                dim_spacing = new_spacing
+                current_requested_scale = float(smaller)
+
+        hard_overlaps = _density.hard_overlap_warnings(
+            dimension_manifest, dimension_report)
+        if dimension_report is not None and not dimension_report.get("ok") \
+                and not allow_incomplete:
+            errors = dimension_report.get("errors", [])
+            detail = "; ".join(
+                str(e.get("description") or e.get("kind") or "?")
+                for e in errors[:8])
+            return ToolResult(
+                success=False, output="",
+                error=(
+                    f"Dimension check failed for {page.Label}: "
+                    f"{len(errors)} issue(s): {detail}. Pass "
+                    f"allow_incomplete=true to export anyway."
+                ),
+                data={"dimension_check": dimension_report,
+                      "dimensions": dimension_manifest},
+            )
+        if hard_overlaps and not allow_overlap:
+            kinds = ", ".join(sorted({
+                str(w.get("kind") or "overlap") for w in hard_overlaps}))
+            return ToolResult(
+                success=False, output="",
+                error=(
+                    f"Dimension placement has {len(hard_overlaps)} "
+                    f"overlap(s) on {page.Label} ({kinds}). Pass "
+                    f"allow_overlap=true to export anyway."
+                ),
+                data={"dimension_check": dimension_report,
+                      "dimensions": dimension_manifest,
+                      "density": {
+                          "policy": density_policy,
+                          "attempts": attempts_used,
+                          "hard_overlaps": len(hard_overlaps),
+                      }},
+            )
 
         targets = _output_targets(filename, selected_formats)
         files = {}
@@ -564,7 +728,7 @@ def _handle_export_drawing(
             "objects": [obj.Name for obj in sources],
             "scale": float(actual_scale if actual_scale else scale),
             "requested_scale": float(scale),
-            "template": template_path,
+            "template": final_template_path,
             "proj_group": group.Name,
             "reused": reused is not None,
             "files": {fmt_name: info["filename"]
@@ -572,6 +736,11 @@ def _handle_export_drawing(
             "sizes": {fmt_name: info["size"]
                       for fmt_name, info in files.items()},
             "dimensions_mode": mode,
+            "density": {
+                "policy": density_policy,
+                "attempts": attempts_used,
+                "hard_overlaps": len(hard_overlaps),
+            },
         }
         if dimension_manifest is not None:
             data["dimensions"] = dimension_manifest

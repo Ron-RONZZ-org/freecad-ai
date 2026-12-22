@@ -40,8 +40,26 @@ search, optimisation, macro runner, reranker).
     template paths saved from a stale AppImage mount resolve by basename under
     the current FreeCAD resource directory.
   - `footprint.py` — shared annotation text/footprint model (rendered value
-    string via `FormatSpec`, rotated `DistanceY` extent, padding, page-space
-    view origin/anchor) used by both placement and the checker.
+    string via `FormatSpec` with TechDraw `%w` trailing-zero trimming,
+    rotated `DistanceY`/callout extent, padding, page-space view
+    origin/anchor, `AnnotationGeometry`) used by both placement and the
+    checker.
+  - `segments.py` — page-space segment/rectangle (Liang–Barsky) and
+    segment/segment collision primitives; adapted from TechDraw Studio
+    (MIT, see `THIRD_PARTY_NOTICES.md`).
+  - `candidates.py` — concrete placement options with full leader,
+    extension and dimension-line geometry; linear candidates use calibrated
+    text-to-line offset and along-line label shifts, callouts use radial
+    leader options with a diameter corridor and max leader length.
+  - `solver.py` — conflict-list scoring over candidate options with
+    deterministic simulated annealing, greedy initialisation and
+    conflict-directed single/pair repair; hard conflicts are text overlap,
+    segment-through-text, view/title/frame violations; line-line crossings
+    are soft except against the title/frame.
+  - `density.py` — sheet density escalation policy (`auto`: enlarge an
+    unpinned ISO template including portrait→landscape fallback when no
+    larger same-orientation stock template exists, then reduce scale;
+    `fixed`: stay on the requested sheet) and hard-overlap warning filters.
   - `spec.py` — geometry-derived dimension candidates (`build_dimension_spec`)
     derived from projected view geometry: overall extents (one per model axis
     across views), significant-component feature spans (connected-component
@@ -51,30 +69,35 @@ search, optimisation, macro runner, reranker).
     candidate cap; expected values divide by the group scale. Pure and
     unit-testable (`ViewGeom`/`EdgeGeom`/`DimensionCandidate`).
   - `annotate.py` — creates `DrawViewDimension` objects with the sheet ISO
-    style (font 5 mm, arrow 3.5 mm, ISO oriented), places them through a
-    global page-space 2-D collision-free placer (view geometry, title block,
-    manual/adopted dimensions and already placed dimensions are obstacles;
-    linear dimensions use both sides with text-aware lane pitch, callouts use
-    text-width-pitched columns/rows on any side with vertical-leader text
-    orientation), marks them `FCAIDimKey`,
-    adopts existing manual dimensions with the same measurement, and replaces
-    previously generated `FCAIDim_*` dimensions idempotently. Placement
-    warnings are reported in the manifest; candidates are never capped. Also
-    provides `add_manual_dimension` (`UserDim_*` names).
+    style (font 5 mm, arrow 3.5 mm, ISO oriented), places them through the
+    global candidate/conflict solver (view geometry, title block,
+    manual/adopted dimensions are obstacles; linear dimensions use both
+    sides and along-line label shifts, callouts use radial leader options),
+    marks them `FCAIDimKey`, adopts existing manual dimensions with the same
+    measurement, and replaces previously generated `FCAIDim_*` dimensions
+    idempotently. Placement warnings are reported in the manifest; candidates
+    are never capped. Also provides `add_manual_dimension` (`UserDim_*`).
   - `check.py` — coverage/value/overlap report: missing, mismatch, corrupt,
-    extras, adopted; warnings for dim-dim `overlap`, `overlap_view`,
-    `overlap_title_block` and `out_of_frame` using the shared footprint model
-    (`ok` is true when no missing/mismatch/corrupt errors remain).
+    extras, adopted; warnings for `overlap`, `overlap_view`,
+    `overlap_title_block`, `out_of_frame`, `leader_crosses_text`,
+    `line_crosses_text` and `line_crosses_line` using the shared
+    `AnnotationGeometry` footprint (`ok` is true when no
+    missing/mismatch/corrupt errors remain).
   - `export.py` — `export_drawing` creates a TechDraw page from explicit
     `objects` (requires GUI), fits views, waits for HLR, applies dimensions
     (`dimensions="full"` default; `"overall"` = legacy overall sizes + full
     circle diameters; `"none"`), runs the dimension check (missing/mismatch
-    block export unless `allow_incomplete=true`), exports SVG/PDF, returns
-    `data.dimensions` + `data.dimension_check` and a preview PNG image.
-    Sets template fields as before (`title_block`, placeholders cleared,
-    `sheet_number` default `1 / 1`); relative filenames resolve under the
-    export path.
-  - `tools.py` — ToolDefinitions: `export_drawing`, `dimension_drawing`,
+    block export unless `allow_incomplete=true`; hard overlaps block only
+    when `allow_overlap=false`, default true), exports SVG/PDF, returns
+    `data.dimensions`, `data.dimension_check`, `data.density` and a preview
+    PNG image. `density_policy="auto"` (default) escalates an unpinned sheet
+    in place (larger ISO template, portrait→landscape fallback, then smaller
+    standard scale) when hard overlaps remain; `"fixed"` stays on the
+    requested sheet. Sets template fields as before (`title_block`,
+    placeholders cleared, `sheet_number` default `1 / 1`); relative filenames
+    resolve under the export path.
+  - `tools.py` — ToolDefinitions: `export_drawing`, `dimension_drawing`
+    (`density_policy="auto"`, `allow_overlap=true` default),
     `add_dimension`, `check_drawing`, `preview_drawing`.
   - `preview.py` — SVG→PNG raster preview via QtSvg (base64).
 - **`progress.py`** — thread-local `progress_context(callback)` /
@@ -108,7 +131,8 @@ search, optimisation, macro runner, reranker).
 - **`drawing.export._handle_export_drawing`** refuses to run in console mode
   and requires explicit `objects` — do not add a silent fallback rendering
   path. Dimension candidates are never capped; crowding is reported as
-  overlap warnings, never as a truncation.
+  overlap warnings, never as a truncation. Hard overlaps are blockable via
+  `allow_overlap=false`; `density_policy` defaults to `auto`.
 - **`macro_runner.resolve_macro_path`** must refuse arbitrary paths unless
   dangerous mode is active; keep the dangerous-mode check at the boundary.
 

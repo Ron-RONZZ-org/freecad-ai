@@ -789,3 +789,94 @@ class TestProjectionWait:
         group = SimpleNamespace(Views=[_NeverReady()])
         with pytest.raises(RuntimeError, match="did not finish"):
             dt._wait_for_projections(group, timeout=0.05)
+
+class TestOverlapBlocking:
+    def test_hard_overlap_blocks_only_when_allow_overlap_false(
+            self, gui, doc, tmp_path, monkeypatch):
+        manifest = {
+            "counts": {"created": 1, "adopted": 0},
+            "placement_warnings": [
+                {"kind": "leader_crosses_text", "view": "Front",
+                 "key": "abc"},
+            ],
+        }
+        report = {
+            "ok": True, "errors": [], "warnings": [
+                {"kind": "leader_crosses_text", "dims": ["D1", "D2"]},
+            ],
+            "summary": "1 overlap warning",
+        }
+        monkeypatch.setattr(da, "apply_dimensions",
+                            lambda *a, **k: (manifest, []))
+        monkeypatch.setattr(dc, "check_page_dimensions",
+                            lambda *a, **k: report)
+        blocked = dt._handle_export_drawing(
+            "svg", str(tmp_path / "blocked.svg"), objects=["Box"],
+            allow_overlap=False, density_policy="fixed")
+        assert blocked.success is False
+        assert "overlap" in blocked.error
+        assert "allow_overlap=true" in blocked.error
+        allowed = dt._handle_export_drawing(
+            "svg", str(tmp_path / "allowed.svg"), objects=["Box"],
+            allow_overlap=True, density_policy="fixed")
+        assert allowed.success, allowed.error
+
+class TestDensityEscalation:
+    def test_auto_escalates_template_on_hard_overlap(
+            self, gui, doc, tmp_path, monkeypatch):
+        calls = {"apply": 0}
+        manifest_bad = {
+            "counts": {"created": 1, "adopted": 0},
+            "placement_warnings": [{"kind": "overlap", "key": "k"}],
+        }
+        manifest_good = {
+            "counts": {"created": 1, "adopted": 0},
+            "placement_warnings": [],
+        }
+        report_bad = {"ok": True, "errors": [], "warnings": [
+            {"kind": "overlap", "dims": ["D1", "D2"]}]}
+        report_good = {"ok": True, "errors": [], "warnings": []}
+
+        def apply_dims(*args, **kwargs):
+            calls["apply"] += 1
+            return ((manifest_bad, []) if calls["apply"] == 1
+                    else (manifest_good, []))
+
+        monkeypatch.setattr(da, "apply_dimensions", apply_dims)
+        monkeypatch.setattr(
+            dc, "check_page_dimensions",
+            lambda *a, **k: report_bad if calls["apply"] == 1 else report_good)
+        monkeypatch.setattr(
+            dx._density, "template_escalation",
+            lambda path, allow_enlarge=True, limit=2:
+                [path, "/fake/A3_sheet.svg"])
+        result = dt._handle_export_drawing(
+            "svg", str(tmp_path / "escalated.svg"), objects=["Box"],
+            density_policy="auto", page_name="DensitySheet")
+        assert result.success, result.error
+        assert calls["apply"] == 2
+        assert result.data["density"]["attempts"][0]["hard_overlaps"] == 1
+        assert result.data["density"]["attempts"][1]["hard_overlaps"] == 0
+        assert result.data["template"] == "/fake/A3_sheet.svg"
+        template = next(o for o in doc.Objects
+                        if o.TypeId == "TechDraw::DrawSVGTemplate")
+        assert template.Template == "/fake/A3_sheet.svg"
+
+    def test_fixed_policy_does_not_escalate(
+            self, gui, doc, tmp_path, monkeypatch):
+        manifest = {
+            "counts": {"created": 1, "adopted": 0},
+            "placement_warnings": [{"kind": "overlap", "key": "k"}],
+        }
+        report = {"ok": True, "errors": [], "warnings": [
+            {"kind": "overlap", "dims": ["D1", "D2"]}]}
+        monkeypatch.setattr(da, "apply_dimensions",
+                            lambda *a, **k: (manifest, []))
+        monkeypatch.setattr(dc, "check_page_dimensions",
+                            lambda *a, **k: report)
+        result = dt._handle_export_drawing(
+            "svg", str(tmp_path / "fixed.svg"), objects=["Box"],
+            density_policy="fixed", page_name="FixedSheet")
+        assert result.success, result.error
+        assert len(result.data["density"]["attempts"]) == 1
+        assert result.data["density"]["hard_overlaps"] == 1

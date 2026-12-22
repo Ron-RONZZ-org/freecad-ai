@@ -5,6 +5,10 @@ Submodules:
 - ``layout``   template areas, scale selection and view layout
 - ``spec``     geometry-derived dimension candidates (pure, testable)
 - ``footprint`` shared annotation text/footprint model for placement/checking
+- ``segments`` page-space line collision primitives
+- ``candidates`` placement candidate generation (leaders/extension lines)
+- ``solver`` conflict-list simulated-annealing placement
+- ``density`` sheet density escalation policy
 - ``annotate`` dimension creation, styling, placement and reconciliation
 - ``check``    coverage/value/overlap verification report
 - ``export``   page creation, projection wait and SVG/PDF/preview export

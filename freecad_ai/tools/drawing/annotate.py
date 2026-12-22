@@ -13,6 +13,7 @@ from .footprint import (
     DIMENSION_GAP_MM,
     FONT_SIZE_MM,
     LANE_STEP_MM,
+    AnnotationGeometry,
     box_inside,
     boxes_overlap,
     dimension_fontsize,
@@ -23,6 +24,8 @@ from .footprint import (
     text_box_size,
     view_page_origin,
 )
+from .candidates import generate_options
+from .solver import StaticScene, plan_placements
 from .layout import _template_layout_rects
 from .spec import (
     build_dimension_spec,
@@ -286,72 +289,55 @@ def _place_callout(cand, origin, bbox_page, frame, obstacles, placed_boxes,
 
 def _plan_page_placements(page, group, view_objs, all_geoms,
                           candidates_by_view, existing_boxes):
-    """Globally place every candidate in page space without collisions."""
-    frame, obstacles = _obstacle_rects(
-        page, group, view_objs, all_geoms, existing_boxes)
-    states = {}
+    """Globally place every candidate with collision-aware candidate search."""
+    frame, title = _template_layout_rects(page)
+    frame_box = (frame[0], frame[1],
+                 frame[0] + frame[2], frame[1] + frame[3])
+    title_box = None
+    if title is not None:
+        tx, ty, tw, th = title
+        band_top = min(frame_box[3], ty + th + 20.0)
+        title_box = (tx, ty, tx + tw, max(ty + th, band_top))
+    view_boxes = []
     for view_name, view in view_objs.items():
         geom = all_geoms.get(view_name)
         if geom is None:
             continue
         origin = view_page_origin(group, view)
         local = _geom_bbox(geom)
-        page_bbox = (origin[0] + local[0], origin[1] + local[1],
-                     origin[0] + local[2], origin[1] + local[3])
-        states[view_name] = {
-            "origin": origin, "bbox": page_bbox,
-            "free": _page_free_sides(page_bbox, frame, obstacles),
-        }
+        view_boxes.append((
+            view_name,
+            (origin[0] + local[0], origin[1] + local[1],
+             origin[0] + local[2], origin[1] + local[3]),
+        ))
+    fixed_geometries = tuple(
+        AnnotationGeometry(label_box=tuple(box)) for box in existing_boxes)
+    scene = StaticScene(
+        frame=frame_box, title_box=title_box,
+        view_boxes=tuple(view_boxes),
+        fixed_geometries=fixed_geometries)
 
-    jobs = []
-    order = 0
-    for view_name, (_view, _geom, cand_list) in candidates_by_view.items():
-        for cand in cand_list:
-            jobs.append({"cand": cand, "view_name": view_name,
-                         "order": order})
-            order += 1
-
-    def _job_key(job):
-        cand = job["cand"]
-        if (cand.kind in ("DistanceX", "DistanceY")
-                and cand.side != "callout"):
-            span = cand.span[1] - cand.span[0] if cand.span else 0.0
-            return (0, abs(span), job["order"])
-        return (1, 0.0, job["order"])
-
-    jobs.sort(key=_job_key)
-
-    placements = {}
-    placed_boxes = []
-    warnings = []
-    for job in jobs:
-        cand = job["cand"]
-        state = states.get(job["view_name"])
-        if state is None:
+    groups = []
+    for view_name, (_view, geom, cand_list) in candidates_by_view.items():
+        view = view_objs.get(view_name)
+        if view is None or geom is None:
             continue
-        origin = state["origin"]
-        if cand.side == "callout":
-            col_pitch, row_pitch = _callout_pitches(
-                candidates_by_view[job["view_name"]][2])
-            local, box = _place_callout(
-                cand, origin, state["bbox"], frame, obstacles, placed_boxes,
-                state["free"], col_pitch, row_pitch)
-        else:
-            local, box = _place_linear(
-                cand, origin, state["bbox"], frame, obstacles, placed_boxes,
-                state["free"])
-        if local is None:
-            local = cand.anchor
-            box = footprint_box(cand.kind, cand.expected, cand.fmt,
-                                (origin[0] + local[0], origin[1] + local[1]),
-                                span=_span_page(cand, origin))
-            warnings.append({
-                "view": cand.view_name, "key": cand.key,
-                "kind": "unplaced",
-                "message": "no collision-free placement slot found",
+        origin = view_page_origin(group, view)
+        local = _geom_bbox(geom)
+        bbox_page = (origin[0] + local[0], origin[1] + local[1],
+                     origin[0] + local[2], origin[1] + local[3])
+        for cand in cand_list:
+            options = generate_options(cand, origin, bbox_page, geom)
+            groups.append({
+                "view_name": view_name,
+                "candidate": cand,
+                "options": options,
             })
-        placements[cand.key] = local
-        placed_boxes.append(box)
+    placements_geometry, warnings = plan_placements(groups, scene)
+    placements = {
+        key: anchor
+        for key, (anchor, _geometry) in placements_geometry.items()
+    }
     return placements, warnings
 
 

@@ -5,10 +5,12 @@ occupies.  Both modules use the helpers here so a dimension that the placer
 believes is clear is also reported clear by the checker.
 """
 
+from dataclasses import dataclass
 import math
 import re
 
 from .common import mm_value
+from .segments import Segment
 
 FONT_SIZE_MM = 5.0
 ARROW_SIZE_MM = 3.5
@@ -16,6 +18,10 @@ LANE_STEP_MM = 8.0
 DIMENSION_GAP_MM = 5.0
 TEXT_PADDING_MM = 0.75
 CLEARANCE_MM = 0.5
+CALLOUT_STEP_MM = 8.0
+MAX_LEADER_LENGTH_MM = 45.0
+MAX_LINEAR_LANES = 8
+MAX_CALLOUT_SLOTS = 4
 
 TEXT_CHAR_WIDTH_FACTOR = 0.62
 
@@ -25,7 +31,7 @@ _DEFAULT_FORMATS = {
 }
 _DEFAULT_FORMAT = "%.2w"
 
-_NUMBER_TOKEN = re.compile(r"%[-+ 0#]*(\d+)?(?:\.(\d+))?[fweE]")
+_NUMBER_TOKEN = re.compile(r"%[-+ 0#]*(\d+)?(?:\.(\d+))?([fweE]|[wW])")
 
 
 def dimension_format(dim_type, fmt=None):
@@ -45,9 +51,14 @@ def format_dimension_text(value, fmt="%.2w"):
         if number is None:
             return "?"
         precision = match.group(2)
+        specifier = match.group(3)
         if precision is not None:
-            return f"{number:.{int(precision)}f}"
-        return f"{number:g}"
+            text = f"{number:.{int(precision)}f}"
+        else:
+            text = f"{number:g}"
+        if specifier in ("w", "W"):
+            text = text.rstrip("0").rstrip(".")
+        return text
 
     return _NUMBER_TOKEN.sub(replace, fmt)
 
@@ -101,6 +112,30 @@ def footprint_box(kind, value, fmt, anchor, span=None,
     if kind == "DistanceY":
         return (box[0], min(box[1], lo), box[2], max(box[3], hi))
     return box
+
+
+def rotated_box_size(width, height, angle_rad):
+    """Axis-aligned extent of a width x height box rotated by *angle_rad*."""
+    c = abs(math.cos(angle_rad))
+    s = abs(math.sin(angle_rad))
+    return width * c + height * s, width * s + height * c
+
+
+@dataclass(frozen=True)
+class AnnotationGeometry:
+    """Page-space footprint of one dimension annotation.
+
+    ``label_box`` is the space reserved for the dimension text; ``segments``
+    are the leader, extension and dimension lines rendered by TechDraw.
+    Placement and checking share this model so both agree what is occupied.
+    """
+    label_box: tuple
+    segments: tuple = ()
+    kind: str = ""
+    anchor: tuple = (0.0, 0.0)
+    vertical: bool | None = None
+    side: str = ""
+    leader_length: float = 0.0
 
 
 def boxes_overlap(a, b, clearance=0.0):
