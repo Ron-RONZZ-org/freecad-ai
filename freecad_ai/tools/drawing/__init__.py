@@ -5,6 +5,10 @@ Submodules:
 - ``layout``   template areas, scale selection and view layout
 - ``spec``     geometry-derived dimension candidates (pure, testable)
 - ``footprint`` shared annotation text/footprint model for placement/checking
+- ``segments`` page-space line collision primitives
+- ``candidates`` placement candidate generation (leaders/extension lines)
+- ``solver`` conflict-list simulated-annealing placement
+- ``density`` sheet density escalation policy
 - ``annotate`` dimension creation, styling, placement and reconciliation
 - ``check``    coverage/value/overlap verification report
 - ``export``   page creation, projection wait and SVG/PDF/preview export
@@ -53,6 +57,7 @@ from .layout import (
     _layout_projection_page,
     _layout_view_centers,
     _plan_projection_layout,
+    _plan_projection_layout_with_templates,
     _projected_view_sizes,
     _projection_sample_points,
     _scale_candidates,
@@ -126,6 +131,7 @@ __all__ = [
     "_group_bbox", "_handle_export_drawing", "_import_techdraw_gui",
     "_layout_projection_page", "_layout_view_centers", "_make_auto_dimension",
     "_mm_value", "_output_targets", "_plan_projection_layout",
+    "_plan_projection_layout_with_templates",
     "_projected_view_sizes", "_projection_is_ready",
     "_projection_sample_points", "_remove_auto_dimensions",
     "_scale_candidates", "_set_export_marker", "_set_template_scale_text",

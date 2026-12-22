@@ -9,6 +9,7 @@ from ..registry import ToolResult
 from .common import (
     DEFAULT_TEMPLATE,
     DEFAULT_VIEWS,
+    DIMENSION_PREFIX,
     GUI_UNAVAILABLE_MESSAGE,
     _import_techdraw_gui,
     _mm_value,
@@ -19,6 +20,7 @@ from .common import (
 )
 from . import annotate as _annotate
 from . import check as _check
+from . import density as _density
 from . import layout as _layout
 from .preview import render_page_preview
 
@@ -313,6 +315,155 @@ def _find_reusable_page(doc, key: str, sources, view_names):
     return None
 
 
+def _templates_equal(a, b):
+    """Compare template paths tolerating stale AppImage mount paths."""
+    if not a or not b:
+        return False
+    if str(a) == str(b):
+        return True
+    resolved_a = _layout._resolve_template_svg_path(str(a)) or str(a)
+    resolved_b = _layout._resolve_template_svg_path(str(b)) or str(b)
+    return resolved_a == resolved_b
+
+
+def _template_variant_index(template_path, variants):
+    for index, variant in enumerate(variants or ()):
+        if _templates_equal(template_path, variant):
+            return index
+    return None
+
+
+def _reusable_page_valid(page, group, sources, view_names, projection,
+                         requested_scale, mode, template_variants):
+    """True only when the page still matches a fresh layout plan."""
+    current_template = str(
+        getattr(getattr(page, "Template", None), "Template", "") or "")
+    if not current_template:
+        return False
+    if not any(_templates_equal(current_template, variant)
+               for variant in (template_variants or ())):
+        return False
+    try:
+        plan_scale, plan_spacing, _area, plan_positions = \
+            _layout._plan_projection_layout(
+                page, sources, view_names, projection, requested_scale,
+                dimensions=(mode != "none"))
+    except Exception:
+        return False
+    current_scale = _mm_value(getattr(group, "Scale", None))
+    if current_scale is None or abs(current_scale - plan_scale) > 1e-6:
+        return False
+    current_spacing = _mm_value(getattr(group, "spacingX", None))
+    if current_spacing is None or abs(current_spacing - plan_spacing) > 0.1:
+        return False
+    try:
+        views = list(getattr(group, "Views", []) or [])
+        if [str(v.Type) for v in views] != list(view_names):
+            return False
+        for view in views:
+            center = plan_positions.get(str(getattr(view, "Type", "")))
+            if center is None:
+                return False
+            vx = _mm_value(getattr(view, "X", None))
+            vy = _mm_value(getattr(view, "Y", None))
+            if vx is None or vy is None:
+                return False
+            if (abs(vx - center[0]) > 0.1
+                    or abs(vy - center[1]) > 0.1):
+                return False
+    except Exception:
+        return False
+    return True
+
+
+def _find_generated_page_by_name(doc, page_label):
+    """Find a tool-generated page for the same requested page name."""
+    label = str(page_label or "")
+    if not label:
+        return None
+    for obj in getattr(doc, "Objects", []) or []:
+        if getattr(obj, "TypeId", None) != "TechDraw::DrawPage":
+            continue
+        if not getattr(obj, "FCAIExportKey", None):
+            continue
+        if (str(getattr(obj, "Label", "")) == label
+                or str(getattr(obj, "Name", "")) == label):
+            return obj
+    return None
+
+
+def _detach_page_view(page, obj):
+    remover = getattr(page, "removeView", None)
+    if callable(remover):
+        try:
+            remover(obj)
+        except Exception:
+            pass
+
+
+def _remove_doc_object(doc, obj):
+    name = str(getattr(obj, "Name", "") or "")
+    if not name:
+        return
+    remover = getattr(doc, "removeObject", None)
+    if callable(remover):
+        try:
+            remover(name)
+        except Exception:
+            pass
+
+
+def _remove_generated_page(doc, page):
+    """Delete a tool-generated page and the objects it owns.
+
+    Refuses to delete pages that carry user-added objects (manual dimensions
+    or extra views) rather than silently discarding user work.
+    """
+    if not getattr(page, "FCAIExportKey", None):
+        raise ValueError(
+            f"Refusing to delete hand-authored page "
+            f"{getattr(page, 'Label', getattr(page, 'Name', '?'))}: "
+            "it was not created by export_drawing.")
+    group_name = str(getattr(page, "FCAIGroupName", "") or "")
+    group = (doc.getObject(group_name)
+             if group_name and hasattr(doc, "getObject") else None)
+    page_views = list(getattr(page, "Views", []) or [])
+    owned_dims = []
+    for view in page_views:
+        if view is group:
+            continue
+        name = str(getattr(view, "Name", "") or "")
+        type_id = str(getattr(view, "TypeId", "") or "")
+        if (type_id.endswith("DrawViewDimension")
+                and name.startswith(DIMENSION_PREFIX + "_")):
+            owned_dims.append(view)
+            continue
+        raise ValueError(
+            f"Cannot regenerate page "
+            f"{getattr(page, 'Label', getattr(page, 'Name', '?'))}: "
+            f"it contains user-added object {name or type_id or view!r}; "
+            "remove it first or use a different page_name.")
+    for dim in owned_dims:
+        _detach_page_view(page, dim)
+        _remove_doc_object(doc, dim)
+    if group is not None:
+        children = list(getattr(group, "Views", []) or [])
+        _detach_page_view(page, group)
+        # Delete the group before its child projection items so TechDraw does
+        # not report the group's Anchor link as dangling while deleting.
+        _remove_doc_object(doc, group)
+        for child in children:
+            if getattr(doc, "getObject", None) is not None:
+                if doc.getObject(str(getattr(child, "Name", ""))) is None:
+                    continue
+            _detach_page_view(page, child)
+            _remove_doc_object(doc, child)
+    template = getattr(page, "Template", None)
+    _remove_doc_object(doc, page)
+    if template is not None and template is not page:
+        _remove_doc_object(doc, template)
+
+
 def _output_targets(filename: str, formats: list) -> dict:
     """Resolve one output path per requested format."""
     from ...config import resolve_export_path
@@ -337,6 +488,79 @@ def _coerce_bool(value, default=False):
     return default
 
 
+def _wait_for_scale_update(doc, group, before_boxes, factor, timeout=60.0):
+    """Wait for TechDraw HLR geometry to reflect a view-scale change."""
+    if not before_boxes or abs(factor - 1.0) <= 1e-9:
+        return
+    if not any(box is not None for box in before_boxes.values()):
+        return
+    import time
+    try:
+        from ...ui.compat import QtWidgets
+    except ImportError:
+        QtWidgets = None
+    from .common import view_local_bbox
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if QtWidgets is not None:
+            QtWidgets.QApplication.processEvents()
+        ready = True
+        for view in (getattr(group, "Views", []) or []):
+            before = before_boxes.get(getattr(view, "Name", ""))
+            current = view_local_bbox(view)
+            if before is None or current is None:
+                ready = False
+                break
+            tw = (before[2] - before[0]) * abs(factor)
+            th = (before[3] - before[1]) * abs(factor)
+            cw = current[2] - current[0]
+            ch = current[3] - current[1]
+            if (abs(cw - tw) > max(0.1, abs(tw) * 0.03)
+                    or abs(ch - th) > max(0.1, abs(th) * 0.03)):
+                ready = False
+                break
+        if ready:
+            return
+        time.sleep(0.05)
+        doc.recompute()
+
+
+def _apply_group_layout(doc, page, group, new_scale, new_spacing,
+                        new_positions, new_area):
+    """Apply a planned (scale, spacing, positions) layout to *group*."""
+    from .common import view_local_bbox
+    old_scale = _mm_value(getattr(group, "Scale", 1.0)) or 1.0
+    before_boxes = {
+        str(getattr(view, "Name", "")): view_local_bbox(view)
+        for view in (getattr(group, "Views", []) or [])
+    }
+    group.Scale = float(new_scale)
+    try:
+        group.spacingX = float(new_spacing)
+        group.spacingY = float(new_spacing)
+    except Exception:
+        pass
+    for view in (getattr(group, "Views", []) or []):
+        center = new_positions.get(str(getattr(view, "Type", "")))
+        if center is not None:
+            try:
+                view.X = float(center[0])
+                view.Y = float(center[1])
+            except Exception:
+                pass
+        try:
+            view.touch()
+        except Exception:
+            pass
+    doc.recompute()
+    _wait_for_scale_update(
+        doc, group, before_boxes, float(new_scale) / old_scale)
+    _show_and_update_page(page)
+    _layout._layout_projection_page(doc, page, group, new_area)
+    _layout._set_template_scale_text(
+        getattr(page, "Template", None), float(new_scale))
+
+
 def _handle_export_drawing(
     format: str = "",
     filename: str = "",
@@ -350,6 +574,8 @@ def _handle_export_drawing(
     formats: list | None = None,
     dimensions="full",
     allow_incomplete: bool = False,
+    allow_overlap: bool = True,
+    density_policy: str = "auto",
     preview: bool = True,
 ) -> ToolResult:
     """Create a native TechDraw page, dimension it and export it."""
@@ -428,7 +654,12 @@ def _handle_export_drawing(
         mode = parse_dimension_mode(dimensions)
     except ValueError as exc:
         return ToolResult(success=False, output="", error=str(exc))
+    try:
+        density_policy = _density.parse_density_policy(density_policy)
+    except ValueError as exc:
+        return ToolResult(success=False, output="", error=str(exc))
     allow_incomplete = _coerce_bool(allow_incomplete, False)
+    allow_overlap = _coerce_bool(allow_overlap, True)
     preview = _coerce_bool(preview, True)
 
     def do(doc):
@@ -452,7 +683,40 @@ def _handle_export_drawing(
                           template_path, page_label)
         from ..progress import report_progress
 
+        template_pinned = bool((template or "").strip())
+        template_variants = _density.template_escalation(
+            template_path,
+            allow_enlarge=(density_policy == "auto"
+                           and not template_pinned))
         reused = _find_reusable_page(doc, key, sources, view_names)
+        if reused is not None:
+            page_candidate, group_candidate = reused
+            if not _reusable_page_valid(
+                    page_candidate, group_candidate, sources, view_names,
+                    projection, scale, mode, template_variants):
+                try:
+                    _remove_generated_page(doc, page_candidate)
+                except ValueError as exc:
+                    return ToolResult(
+                        success=False, output="", error=str(exc))
+                reused = None
+        if reused is None:
+            stale = _find_generated_page_by_name(doc, page_label)
+            if stale is not None:
+                try:
+                    _remove_generated_page(doc, stale)
+                except ValueError as exc:
+                    return ToolResult(
+                        success=False, output="", error=str(exc))
+
+        final_template_path = template_path
+        attempts_used = []
+        dimension_manifest = None
+        dimension_report = None
+        layout_scale = float(scale)
+        dim_spacing = 14.0
+        template_pos = 0
+        current_template = template_variants[0] if template_variants else template_path
         if reused is not None:
             page, group = reused
             report_progress("Reusing ready TechDraw projections (no recompute)")
@@ -475,6 +739,16 @@ def _handle_export_drawing(
                 _wait_for_projections(group)
             _layout._layout_projection_page(doc, page, group)
             dim_spacing = _mm_value(getattr(group, "spacingX", 14.0)) or 14.0
+            layout_scale = _mm_value(getattr(group, "Scale", scale)) or scale
+            actual_template = str(getattr(
+                getattr(page, "Template", None), "Template", "") or "")
+            matched_index = _template_variant_index(
+                actual_template, template_variants)
+            if matched_index is not None:
+                template_pos = matched_index
+                current_template = template_variants[matched_index]
+            else:
+                current_template = actual_template or current_template
         else:
             page = doc.addObject("TechDraw::DrawPage", page_label)
             page.Label = page_label
@@ -486,10 +760,29 @@ def _handle_export_drawing(
                 page_label)
             page.Template = tmpl
 
-            layout_scale, spacing, area, positions = \
-                _layout._plan_projection_layout(
-                    page, sources, view_names, projection, scale,
-                    dimensions=(mode != "none"))
+            if (density_policy == "auto" and not template_pinned
+                    and len(template_variants) > 1):
+                template_pos, layout_scale, spacing, area, positions = \
+                    _layout._plan_projection_layout_with_templates(
+                        page, sources, view_names, projection, scale,
+                        template_variants, dimensions=(mode != "none"))
+                chosen_template = template_variants[template_pos]
+                if not _templates_equal(template_path, chosen_template):
+                    tmpl.Template = chosen_template
+                    _apply_title_block(tmpl, title_block)
+                    _clear_template_placeholders(
+                        tmpl,
+                        title_block.keys()
+                        if isinstance(title_block, dict) else (),
+                        page_label)
+                current_template = chosen_template
+            else:
+                layout_scale, spacing, area, positions = \
+                    _layout._plan_projection_layout(
+                        page, sources, view_names, projection, scale,
+                        dimensions=(mode != "none"))
+                template_pos = 0
+                current_template = template_variants[0] if template_variants else template_path
             if abs(layout_scale - scale) > 1e-9:
                 report_progress(
                     f"Fitting drawing to page at "
@@ -508,30 +801,119 @@ def _handle_export_drawing(
             _layout._layout_projection_page(doc, page, group, area)
             dim_spacing = spacing
 
-        dimension_manifest = None
-        dimension_report = None
-        if mode != "none":
-            dimension_manifest, created_dims = _annotate.apply_dimensions(
-                doc, page, group, mode=mode, spacing=dim_spacing)
-            if created_dims:
+        current_requested_scale = float(scale)
+        scale_round = 0
+        while True:
+            dimension_manifest = None
+            dimension_report = None
+            if mode != "none":
+                dimension_manifest, created_dims = _annotate.apply_dimensions(
+                    doc, page, group, mode=mode, spacing=dim_spacing)
+                if created_dims:
+                    doc.recompute()
+                dimension_report = _check.check_page_dimensions(
+                    doc, page, group=group, mode=mode)
+            hard_warnings = _density.hard_overlap_warnings(
+                dimension_manifest, dimension_report)
+            attempt = {
+                "template": current_template,
+                "requested_scale": float(current_requested_scale),
+                "layout_scale": float(layout_scale),
+                "hard_overlaps": len(hard_warnings),
+            }
+            if reused is not None:
+                attempt["reused"] = True
+            attempts_used.append(attempt)
+            if not (mode != "none" and density_policy == "auto"
+                    and hard_warnings and len(attempts_used) < 5):
+                final_template_path = current_template
+                break
+            can_template = template_pos + 1 < len(template_variants)
+            smaller = None if can_template else _density.next_smaller_scale(
+                layout_scale, current_requested_scale)
+            if not can_template and (smaller is None or scale_round >= 2):
+                final_template_path = current_template
+                break
+            report_progress(
+                f"Escalating sheet density: {len(hard_warnings)} overlap(s); "
+                + (f"trying {os.path.basename(template_variants[template_pos + 1])}"
+                   if can_template
+                   else f"reducing scale to "
+                        f"{_layout._format_scale_text(smaller)}")
+                + "...")
+            if mode != "none":
+                _annotate.remove_auto_dimensions(doc, page)
+            if can_template:
+                template_pos += 1
+                next_template = template_variants[template_pos]
+                page.Template.Template = next_template
+                _apply_title_block(page.Template, title_block)
+                _clear_template_placeholders(
+                    page.Template,
+                    title_block.keys() if isinstance(title_block, dict) else (),
+                    page_label)
                 doc.recompute()
-            dimension_report = _check.check_page_dimensions(
-                doc, page, group=group, mode=mode)
-            if not dimension_report.get("ok") and not allow_incomplete:
-                errors = dimension_report.get("errors", [])
-                detail = "; ".join(
-                    str(e.get("description") or e.get("kind") or "?")
-                    for e in errors[:8])
-                return ToolResult(
-                    success=False, output="",
-                    error=(
-                        f"Dimension check failed for {page.Label}: "
-                        f"{len(errors)} issue(s): {detail}. Pass "
-                        f"allow_incomplete=true to export anyway."
-                    ),
-                    data={"dimension_check": dimension_report,
-                          "dimensions": dimension_manifest},
-                )
+                _show_and_update_page(page)
+                new_scale, new_spacing, new_area, new_positions = \
+                    _layout._plan_projection_layout(
+                        page, sources, view_names, projection, scale,
+                        dimensions=(mode != "none"))
+                _apply_group_layout(
+                    doc, page, group, new_scale, new_spacing,
+                    new_positions, new_area)
+                layout_scale = new_scale
+                dim_spacing = new_spacing
+                current_template = next_template
+                current_requested_scale = float(scale)
+            else:
+                scale_round += 1
+                new_scale, new_spacing, new_area, new_positions = \
+                    _layout._plan_projection_layout(
+                        page, sources, view_names, projection, smaller,
+                        dimensions=(mode != "none"))
+                _apply_group_layout(
+                    doc, page, group, new_scale, new_spacing,
+                    new_positions, new_area)
+                layout_scale = new_scale
+                dim_spacing = new_spacing
+                current_requested_scale = float(smaller)
+
+        hard_overlaps = _density.hard_overlap_warnings(
+            dimension_manifest, dimension_report)
+        if dimension_report is not None and not dimension_report.get("ok") \
+                and not allow_incomplete:
+            errors = dimension_report.get("errors", [])
+            detail = "; ".join(
+                str(e.get("description") or e.get("kind") or "?")
+                for e in errors[:8])
+            return ToolResult(
+                success=False, output="",
+                error=(
+                    f"Dimension check failed for {page.Label}: "
+                    f"{len(errors)} issue(s): {detail}. Pass "
+                    f"allow_incomplete=true to export anyway."
+                ),
+                data={"dimension_check": dimension_report,
+                      "dimensions": dimension_manifest},
+            )
+        if hard_overlaps and not allow_overlap:
+            kinds = ", ".join(sorted({
+                str(w.get("kind") or "overlap") for w in hard_overlaps}))
+            return ToolResult(
+                success=False, output="",
+                error=(
+                    f"Dimension placement has {len(hard_overlaps)} "
+                    f"overlap(s) on {page.Label} ({kinds}). Pass "
+                    f"allow_overlap=true to export anyway."
+                ),
+                data={"dimension_check": dimension_report,
+                      "dimensions": dimension_manifest,
+                      "density": {
+                          "policy": density_policy,
+                          "attempts": attempts_used,
+                          "hard_overlaps": len(hard_overlaps),
+                      }},
+            )
 
         targets = _output_targets(filename, selected_formats)
         files = {}
@@ -564,7 +946,7 @@ def _handle_export_drawing(
             "objects": [obj.Name for obj in sources],
             "scale": float(actual_scale if actual_scale else scale),
             "requested_scale": float(scale),
-            "template": template_path,
+            "template": final_template_path,
             "proj_group": group.Name,
             "reused": reused is not None,
             "files": {fmt_name: info["filename"]
@@ -572,6 +954,11 @@ def _handle_export_drawing(
             "sizes": {fmt_name: info["size"]
                       for fmt_name, info in files.items()},
             "dimensions_mode": mode,
+            "density": {
+                "policy": density_policy,
+                "attempts": attempts_used,
+                "hard_overlaps": len(hard_overlaps),
+            },
         }
         if dimension_manifest is not None:
             data["dimensions"] = dimension_manifest

@@ -4,7 +4,8 @@ from ..registry import ToolDefinition, ToolParam, ToolResult
 from ..freecad_tools import _with_undo
 from . import annotate as _annotate
 from . import check as _check
-from .export import _handle_export_drawing
+from . import density as _density
+from .export import _handle_export_drawing, _show_and_update_page
 from .preview import decode_preview_png, render_page_preview
 
 
@@ -42,7 +43,7 @@ def _active_doc():
     return App.ActiveDocument
 
 
-def _handle_dimension_drawing(page, mode="full"):
+def _handle_dimension_drawing(page, mode="full", allow_overlap=True):
     def do(doc):
         page_obj = _find_page(doc, page)
         if page_obj is None:
@@ -55,6 +56,10 @@ def _handle_dimension_drawing(page, mode="full"):
                 success=False, output="",
                 error=f"No DrawProjGroup on page {page_obj.Name}: "
                       "export or create the projection first")
+        allow_overlap_value = (allow_overlap
+                               if isinstance(allow_overlap, bool)
+                               else str(allow_overlap).strip().lower() not in (
+                                   "0", "false", "no", "off", ""))
         try:
             manifest, created = _annotate.apply_dimensions(
                 doc, page_obj, group, mode=mode)
@@ -67,6 +72,18 @@ def _handle_dimension_drawing(page, mode="full"):
                 pass
         report = _check.check_page_dimensions(
             doc, page_obj, group=group, mode=manifest.get("mode", mode))
+        hard = _density.hard_overlap_warnings(manifest, report)
+        if hard and not allow_overlap_value:
+            kinds = ", ".join(sorted({
+                str(w.get("kind") or "overlap") for w in hard}))
+            return ToolResult(
+                success=False, output="",
+                error=(f"Dimension placement has {len(hard)} overlap(s) on "
+                       f"{page_obj.Label} ({kinds}). Pass allow_overlap=true "
+                       f"to allow hard overlaps, or regenerate the sheet with "
+                       f"export_drawing."),
+                data={"dimensions": manifest, "dimension_check": report,
+                      "hard_overlaps": len(hard)})
         counts = manifest.get("counts", {})
         lines = [
             f"Dimensioned {page_obj.Label}: {counts.get('created', 0)} created, "
@@ -74,13 +91,19 @@ def _handle_dimension_drawing(page, mode="full"):
             f"{counts.get('unresolved', 0)} unresolved; "
             f"{report.get('summary', '')}"
         ]
+        if hard:
+            lines.append(
+                f"  {len(hard)} hard overlap(s) remain; dimension_drawing does "
+                "not change the page layout — regenerate with export_drawing "
+                "if a larger sheet or re-fitted scale is needed.")
         for item in report.get("missing", [])[:20]:
             lines.append(
                 f"  MISSING {item['view']} {item.get('dimension_kind', '?')} "
                 f"{item['expected']} ({', '.join(item['refs'])})")
         return ToolResult(
             success=True, output="\n".join(lines),
-            data={"dimensions": manifest, "dimension_check": report})
+            data={"dimensions": manifest, "dimension_check": report,
+                  "hard_overlaps": len(hard)})
 
     return _with_undo(f"Dimension drawing {page}", do)
 
@@ -204,13 +227,21 @@ EXPORT_DRAWING = ToolDefinition(
         "and circle centre positions; no candidate cap) and the sheet is "
         "checked for missing/mismatched dimensions before export. "
         "`dimensions=\"overall\"` adds only overall sizes + full-circle "
-        "diameters; `\"none\"` adds none. Overlap/out-of-frame annotations are "
-        "reported as non-blocking warnings; missing/mismatched dimensions "
-        "block export unless `allow_incomplete=true`. The result data carries "
-        "`dimensions` (manifest) and `dimension_check` (full report); a page "
-        "preview PNG is returned by default. Pass model-specific title_block "
-        "fields such as part_material, title and drawing_number; stock "
-        "template sample values are cleared."
+        "diameters; `\"none\"` adds none. The conflict-aware placer checks "
+        "text boxes, leaders, extension lines and dimension lines; with "
+        "`density_policy=\"auto\"` (default) an unpinned template is planned "
+        "against larger ISO variants before HLR and any template escalation "
+        "re-plans scale/spacing/view positions (or reduces the standard scale "
+        "when hard overlaps remain); stale or re-keyed tool-created sheets "
+        "with the same page_name are regenerated. Missing/mismatched "
+        "dimensions block export unless "
+        "`allow_incomplete=true`; hard overlaps are reported as warnings and "
+        "block export only when `allow_overlap=false` (default true). The "
+        "result data carries `dimensions` (manifest), `dimension_check` (full "
+        "report) and `density` (escalation log); a page preview PNG is "
+        "returned by default. Pass model-specific title_block fields such as "
+        "part_material, title and drawing_number; stock template sample values "
+        "are cleared."
     ),
     category="file",
     parameters=[
@@ -261,9 +292,19 @@ EXPORT_DRAWING = ToolDefinition(
                   required=False, default="full"),
         ToolParam("allow_incomplete", "boolean",
                   "Export even when the dimension check reports missing or "
-                  "mismatched dimensions (default false). Overlap and "
-                  "out-of-frame warnings never block export.",
+                  "mismatched dimensions (default false).",
                   required=False, default=False),
+        ToolParam("allow_overlap", "boolean",
+                  "Export even when dimension placement reports hard "
+                  "annotation overlaps (default true). Set false to block "
+                  "export on text/leader/line collisions.",
+                  required=False, default=True),
+        ToolParam("density_policy", "string",
+                  "Sheet density policy: auto (default; escalate to a larger "
+                  "unpinned ISO template or smaller standard scale when hard "
+                  "overlaps remain) or fixed (stay on the requested sheet).",
+                  required=False, default="auto",
+                  enum=["auto", "fixed"]),
         ToolParam("preview", "boolean",
                   "Return a PNG preview of the sheet in the tool images "
                   "(default true).",
@@ -281,8 +322,12 @@ DIMENSION_DRAWING = ToolDefinition(
         "Existing manual dimensions with the same measurement are adopted "
         "rather than duplicated; previously generated FCAIDim_* dimensions "
         "are replaced. Returns the created/adopted manifest and the "
-        "dimension check report. Overlap/crowding is reported as warnings "
-        "only. Use check_drawing to inspect without modifying."
+        "dimension check report. Placement checks text boxes, leaders and "
+        "extension/dimension lines. This tool is annotation-only: it never "
+        "changes the page template, scale or view layout. Hard overlaps "
+        "block only when allow_overlap=false; regenerate the sheet with "
+        "export_drawing when a larger template or re-fitted scale is needed. "
+        "Use check_drawing to inspect without modifying."
     ),
     category="modeling",
     parameters=[
@@ -292,6 +337,10 @@ DIMENSION_DRAWING = ToolDefinition(
                   "full (default) or overall (overall sizes + full-circle "
                   "diameters only)",
                   required=False, default="full"),
+        ToolParam("allow_overlap", "boolean",
+                  "Allow hard annotation overlaps to remain (default true); "
+                  "set false to fail on overlaps.",
+                  required=False, default=True),
     ],
     handler=_handle_dimension_drawing,
 )

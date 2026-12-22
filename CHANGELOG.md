@@ -36,16 +36,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   planning and dimension checks now resolve the stock template by basename
   under the current FreeCAD resource directory instead of silently falling
   back to a border-only frame without the title block.
-- **Automatic TechDraw dimensions no longer overlap.** Placement now runs as
-  one page-space collision-free pass shared with the checker's footprint
-  model: linear dimensions use text-aware lane pitch on either side of a view
-  (including rotated `DistanceY` text extents), callouts use text-width-pitched
-  columns/rows (rotating their footprint when the leader is vertical, as
-  TechDraw renders the text along the leader), and sibling views, the title
-  block, manual/adopted dimensions and earlier placements are obstacles.
-  Dimensioned layouts also reserve an annotation band around each view. The
-  checker still treats overlap/out-of-frame as non-blocking warnings and now
-  also reports dimension-vs-view and dimension-vs-title-block overlaps.
+- **Automatic TechDraw dimensions no longer overlap.** Placement now uses a
+  conflict-aware simulated-annealing solver over full page-space annotation
+  geometry: text boxes, callout leaders (including the diameter corridor),
+  extension lines and dimension lines; linear candidates include calibrated
+  text-to-dimension-line offsets and along-line label shifts, and callouts use
+  radial leader candidates with a bounded leader length. The checker shares
+  the same geometry and reports `leader_crosses_text`, `line_crosses_text`,
+  `line_crosses_line` and `line_crosses_view` in addition to text
+  overlaps/view/title/out-of-frame warnings. `export_drawing` accepts
+  `density_policy="auto"` (default: plan against unpinned ISO template
+  variants before HLR, re-plan layout/scale when a template escalates,
+  including portrait→landscape fallback, then reduce scale when hard overlaps
+  remain) and `allow_overlap` (default true; set false to block export on hard
+  overlaps). Collision primitives and candidate-ring ideas adapted from
+  TechDraw Studio (MIT) with notices in
+  `freecad_ai/tools/drawing/THIRD_PARTY_NOTICES.md`.
+- **Dimension text now matches its measured segment.** TechDraw's view-local
+  visible geometry uses the opposite Y sign from page/dimension anchors;
+  `view_geometry_from_view` now normalises points into the dimension-anchor
+  frame, so vertical spans, along-line shifts, extension lines and the
+  checker agree with rendering. Linear placement offsets the dimension line
+  by `TEXT_TO_LINE_OFFSET_MM` with the correct sign per side, keeping
+  `above`/`left` dimension lines off the view edge; a dimension line crossing
+  its own view is now a hard placement conflict.
+- **Template escalation no longer leaves drawings tiny on a larger sheet.**
+  `export_drawing` re-plans scale/spacing/view positions when the template
+  changes and validates reuse against a fresh layout plan; stale or re-keyed
+  tool-generated pages with the same `page_name` are removed and regenerated
+  (hand-authored pages are never deleted; pages with user-added objects are
+  refused rather than overwritten). `dimension_drawing` is annotation-only:
+  it never switches templates or rescales; regenerate with `export_drawing`
+  for a re-fitted sheet.
 - **`execute_code` no longer fails to restore a document with TechDraw
   sheets.** A `DrawPage` saved with `KeepUpdated=True` re-projects all its
   views when the document restores; in console mode that HLR runs

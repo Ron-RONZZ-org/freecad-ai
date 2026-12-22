@@ -14,6 +14,14 @@ from .footprint import (
     text_box,
     view_page_origin,
 )
+from .candidates import geometry_for_dimension
+from .segments import (
+    DIMENSION,
+    EXTENSION,
+    segment_intersects_box,
+    segment_relation,
+)
+from .solver import _notable_line_relation
 from .spec import (
     build_dimension_spec,
     view_geometry_from_view,
@@ -286,29 +294,67 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
         if not info["used"] and info["view"] in view_names
     ]
 
-    # --- warnings: overlap and out-of-frame (shared text footprints) ---
+    # --- warnings: shared annotation geometry (labels + line segments) ---
     warnings = []
     boxes = []
+    geometries = []
     for info in dim_infos:
         if info["view"] not in view_by_name:
             continue
         view = view_by_name[info["view"]]
+        geom = geom_by_name.get(info["view"])
         anchor = _dim_page_anchor(doc, page, info["dim"], view, group=group)
         vertical = _callout_text_vertical(
-            info["type"], info["refs"], view,
-            geom_by_name.get(info["view"]), anchor, group)
-        box = _estimated_box(info["dim"], info["value"], anchor,
-                             vertical=vertical)
+            info["type"], info["refs"], view, geom, anchor, group)
+        origin = view_page_origin(group, view)
+        dim_x = mm_value(getattr(info["dim"], "X", 0.0)) or 0.0
+        dim_y = mm_value(getattr(info["dim"], "Y", 0.0)) or 0.0
+        dim_type = str(getattr(info["dim"], "Type", "") or info["type"])
+        fmt = dimension_format(dim_type,
+                               getattr(info["dim"], "FormatSpec", None))
+        annotation = geometry_for_dimension(
+            dim_type, info["refs"], info["value"], fmt,
+            (dim_x, dim_y), origin, geom, vertical=vertical)
+        box = annotation.label_box
         boxes.append((info["name"], info["view"], box, anchor))
-    for i in range(len(boxes)):
-        for j in range(i + 1, len(boxes)):
-            if _boxes_overlap(boxes[i][2], boxes[j][2]):
+        geometries.append((info["name"], info["view"], annotation))
+    for i in range(len(geometries)):
+        gi = geometries[i][2]
+        for j in range(i + 1, len(geometries)):
+            gj = geometries[j][2]
+            if _boxes_overlap(gi.label_box, gj.label_box):
                 warnings.append({
                     "kind": "overlap",
-                    "dims": [boxes[i][0], boxes[j][0]],
-                    "boxes": [[round(c, 2) for c in boxes[i][2]],
-                              [round(c, 2) for c in boxes[j][2]]],
+                    "dims": [geometries[i][0], geometries[j][0]],
+                    "boxes": [[round(c, 2) for c in gi.label_box],
+                              [round(c, 2) for c in gj.label_box]],
                 })
+            for seg in gi.segments:
+                if segment_intersects_box(seg, gj.label_box):
+                    warnings.append({
+                        "kind": ("leader_crosses_text"
+                                 if seg.kind in ("leader", "corridor")
+                                 else "line_crosses_text"),
+                        "dims": [geometries[i][0], geometries[j][0]],
+                    })
+            for seg in gj.segments:
+                if segment_intersects_box(seg, gi.label_box):
+                    warnings.append({
+                        "kind": ("leader_crosses_text"
+                                 if seg.kind in ("leader", "corridor")
+                                 else "line_crosses_text"),
+                        "dims": [geometries[j][0], geometries[i][0]],
+                    })
+            for sea in gi.segments:
+                for seb in gj.segments:
+                    relation = segment_relation(sea, seb)
+                    if not _notable_line_relation(sea, seb, relation):
+                        continue
+                    warnings.append({
+                        "kind": "line_crosses_line",
+                        "dims": [geometries[i][0], geometries[j][0]],
+                        "relation": relation,
+                    })
 
     view_boxes = []
     for geom in geoms:
@@ -328,6 +374,20 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
                     "view_box": [round(c, 2) for c in vbox],
                 })
                 break
+    for dim_name, own_view, annotation in geometries:
+        for view_name, vbox in view_boxes:
+            for seg in annotation.segments:
+                if view_name == own_view and seg.kind != DIMENSION:
+                    continue
+                if segment_intersects_box(seg, vbox):
+                    warnings.append({
+                        "kind": "line_crosses_view",
+                        "dim": dim_name, "view": view_name,
+                    })
+                    break
+            else:
+                continue
+            break
 
     try:
         frame, title = _template_layout_rects(page)
@@ -350,6 +410,23 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
                     "kind": "out_of_frame", "dim": name,
                     "anchor": [round(anchor[0], 2), round(anchor[1], 2)],
                 })
+
+    seen_warnings = set()
+    deduped = []
+    for warning in warnings:
+        key = (
+            warning.get("kind"),
+            tuple(warning.get("dims") or ()),
+            warning.get("dim"),
+            warning.get("view"),
+            warning.get("relation"),
+            tuple(tuple(box) for box in (warning.get("boxes") or ())),
+        )
+        if key in seen_warnings:
+            continue
+        seen_warnings.add(key)
+        deduped.append(warning)
+    warnings = deduped
 
     dimensions = []
     for info in dim_infos:

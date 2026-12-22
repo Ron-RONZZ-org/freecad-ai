@@ -43,15 +43,26 @@ template, title block, and collision-free layout.
      arcs, and circle centre positions; no candidate cap) and runs a
      dimension check before exporting. `"overall"` adds only overall sizes +
      full-circle diameters; `"none"` adds none. Missing/mismatched dimensions
-     block export unless `allow_incomplete=true`; overlap/out-of-frame
-     findings are non-blocking warnings in `data.dimension_check`. Automatic
-     placement is collision-free against views, the title block, manual
-     dimensions and other annotations, and dimensioned layouts reserve space
-     around each view. Isometric views are not dimensioned.
+     block export unless `allow_incomplete=true`; hard annotation overlaps
+     block only when `allow_overlap=false` (default true) and are otherwise
+     reported in `data.dimension_check`. `density_policy="auto"` (default)
+     plans unpinned templates before HLR (enlarging before reducing scale),
+     re-plans layout/scale when the template escalates on hard overlaps
+     (larger ISO template, portrait→landscape fallback, then smaller
+     standard scale); `"fixed"` keeps the requested sheet. Re-running with
+     the same `page_name` regenerates a stale tool-created page rather than
+     reusing its layout; hand-authored pages are never deleted. Placement
+     accounts for text boxes, leaders, extension/dimension lines, views, the
+     title block and existing manual dimensions. Isometric views are not
+     dimensioned.
 3. Dimension an EXISTING page with `dimension_drawing(page)` (replaces the
-   generated set, adopts manual dimensions with the same measurement) and
-   inspect it with `check_drawing(page)` (errors = missing/mismatch/corrupt;
-   warnings = overlap/overlap_view/overlap_title_block/out-of-frame). Add a
+   generated set, adopts manual dimensions with the same measurement;
+   accepts `allow_overlap`; annotation-only — it never changes template,
+   scale or view layout, so regenerate with `export_drawing` if the sheet
+   needs a larger template or re-fitted scale) and inspect it with
+   `check_drawing(page)` (errors = missing/mismatch/corrupt; warnings =
+   overlap/overlap_view/overlap_title_block/out-of-frame/line_crosses_view/
+   leader_crosses_text/line_crosses_text/line_crosses_line). Add a
    single annotation with
    `add_dimension(page, view, type, references)` — never hand-write
    `TechDraw::DrawViewDimension` objects or pick vertex indexes in

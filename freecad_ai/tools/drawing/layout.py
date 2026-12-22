@@ -2,6 +2,7 @@
 
 import math
 import os
+import re
 
 from .common import (
     DEFAULT_TEMPLATE,
@@ -283,7 +284,8 @@ def _scale_candidates(requested_scale):
 
 
 def _plan_projection_layout(page, sources, view_names, projection,
-                            requested_scale, padding=3.0, dimensions=False):
+                            requested_scale, padding=3.0, dimensions=False,
+                            template_path=None):
     """Choose (scale, spacing, area, positions) before HLR runs.
 
     Estimates projected view sizes from sampled source edges, lays them out
@@ -293,7 +295,7 @@ def _plan_projection_layout(page, sources, view_names, projection,
     scale with these positions, so HLR only runs once.
     """
     view_sizes = _projected_view_sizes(sources, view_names)
-    frame, title = _template_layout_rects(page)
+    frame, title = _template_layout_rects(page, template_path=template_path)
     areas = _candidate_layout_areas(frame, title)
     annotation_margin = 0.0
     if dimensions:
@@ -339,6 +341,32 @@ def _plan_projection_layout(page, sources, view_names, projection,
     return scale, spacing, area, positions
 
 
+def _plan_projection_layout_with_templates(
+        page, sources, view_names, projection, requested_scale,
+        template_variants, padding=3.0, dimensions=False):
+    """Pick the best template variant and layout before running HLR.
+
+    Evaluates each template variant against the requested-scale cap and
+    returns ``(variant_index, scale, spacing, area, positions)``.  The
+    largest achievable scale wins; ties prefer larger spacing and then the
+    smaller/first template so the sheet is not enlarged needlessly.  This
+    keeps ``density_policy="auto"`` enlarge-first while avoiding a first
+    projection at a scale that would immediately be abandoned.
+    """
+    variants = list(template_variants or [None])
+    best = None
+    for index, variant in enumerate(variants):
+        scale, spacing, area, positions = _plan_projection_layout(
+            page, sources, view_names, projection, requested_scale,
+            padding=padding, dimensions=dimensions,
+            template_path=variant)
+        key = (scale, spacing, -index)
+        if best is None or key > best[0]:
+            best = (key, index, scale, spacing, area, positions)
+    _key, index, scale, spacing, area, positions = best
+    return index, scale, spacing, area, positions
+
+
 def _area_for_existing_projection(page, bbox, padding=1.0):
     frame, title = _template_layout_rects(page)
     areas = _candidate_layout_areas(frame, title)
@@ -380,26 +408,77 @@ def _resolve_template_svg_path(template_path):
     return ""
 
 
-def _template_layout_rects(page):
+def _svg_length_mm(value):
+    """Parse an SVG length attribute (e.g. ``297mm``) as millimetres."""
+    if not value:
+        return None
+    match = re.match(r"\s*([-+]?\d+(?:\.\d+)?)\s*([a-zA-Z]*)\s*$", str(value))
+    if not match:
+        return None
+    number = float(match.group(1))
+    unit = (match.group(2) or "mm").lower()
+    factors = {
+        "mm": 1.0, "cm": 10.0, "in": 25.4, "pt": 25.4 / 72.0,
+        "pc": 25.4 / 6.0, "px": 25.4 / 96.0,
+    }
+    factor = factors.get(unit)
+    return number * factor if factor else None
+
+
+def _svg_template_size_mm(template_path):
+    """Return (width, height) in mm from an SVG template root, or None."""
+    if not template_path:
+        return None
+    try:
+        import xml.etree.ElementTree as ET
+        root = ET.parse(template_path).getroot()
+        width = _svg_length_mm(root.get("width"))
+        height = _svg_length_mm(root.get("height"))
+        if width and height and width > 0 and height > 0:
+            return width, height
+        view_box = root.get("viewBox")
+        if view_box:
+            parts = re.split(r"[\s,]+", view_box.strip())
+            if len(parts) == 4:
+                width = float(parts[2])
+                height = float(parts[3])
+                if width > 0 and height > 0:
+                    # FreeCAD's exported template files use 0.1 mm user units.
+                    return width / 10.0, height / 10.0
+    except Exception:
+        return None
+    return None
+
+
+def _template_layout_rects(page, template_path=None):
     """Return (frame_rect, title_block_rect) in page coordinates (mm).
 
     Both are (x, y, width, height) with page origin at bottom-left, converted
     from the SVG template's top-left coordinates. Falls back to a 10 mm border
-    frame and no title block when the template cannot be parsed.
+    frame and no title block when the template cannot be parsed.  Pass
+    *template_path* to inspect a candidate template file without having to
+    assign it to ``page.Template`` first.
     """
     template = getattr(page, "Template", None)
-    page_w = (_mm_value(getattr(page, "PageWidth", None))
-              or _mm_value(getattr(template, "Width", None)) or 297.0)
-    page_h = (_mm_value(getattr(page, "PageHeight", None))
-              or _mm_value(getattr(template, "Height", None)) or 210.0)
+    raw_template_path = (
+        template_path if template_path is not None
+        else (getattr(template, "Template", "") if template else ""))
+    resolved_template = _resolve_template_svg_path(raw_template_path)
+    svg_size = _svg_template_size_mm(resolved_template)
+    if svg_size is not None:
+        page_w, page_h = svg_size
+    else:
+        page_w = (_mm_value(getattr(page, "PageWidth", None))
+                  or _mm_value(getattr(template, "Width", None)) or 297.0)
+        page_h = (_mm_value(getattr(page, "PageHeight", None))
+                  or _mm_value(getattr(template, "Height", None)) or 210.0)
     margin = 10.0
     fallback_frame = (margin, margin,
                       max(1.0, page_w - 2 * margin),
                       max(1.0, page_h - 2 * margin))
     try:
         import xml.etree.ElementTree as ET
-        template_path = getattr(template, "Template", "") if template else ""
-        template_path = _resolve_template_svg_path(template_path)
+        template_path = resolved_template
         if not template_path:
             return fallback_frame, None
         root = ET.parse(template_path).getroot()
