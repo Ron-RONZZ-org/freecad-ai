@@ -17,6 +17,7 @@ from .footprint import (
     MAX_CALLOUT_SLOTS,
     MAX_LEADER_LENGTH_MM,
     MAX_LINEAR_LANES,
+    MIN_LINE_GAP_MM,
     AnnotationGeometry,
     rotated_box_size,
     text_box_size,
@@ -229,9 +230,10 @@ def _axis_positions(mid, span, label_extent):
     if span is not None:
         lo, hi = sorted(span)
         length = hi - lo
+        outside_gap = MIN_LINE_GAP_MM + 1.0
         if length < label_extent + 1.0:
-            candidates = [lo - label_extent / 2.0 - 1.5,
-                          hi + label_extent / 2.0 + 1.5]
+            candidates = [lo - label_extent / 2.0 - outside_gap,
+                          hi + label_extent / 2.0 + outside_gap]
         else:
             candidates = [lo + label_extent / 2.0,
                           hi - label_extent / 2.0]

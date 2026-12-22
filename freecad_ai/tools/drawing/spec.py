@@ -541,31 +541,37 @@ def build_dimension_spec(views, mode="full"):
             centre_index = _find_vertex(view, (cx, cy))
             if centre_index is None:
                 continue
+            # Use the referenced vertex coordinates, not the edge centre: the
+            # dimension measures the referenced vertex, which can differ by a
+            # fraction of a millimetre from the circle centre reported by HLR.
+            ref_x, ref_y = view.verts[centre_index]
             if (left_index is not None and left_value is not None
-                    and abs(cx - left_value) > 1e-6):
-                span = (min(left_value, cx), max(left_value, cx))
+                    and abs(ref_x - left_value) > 1e-6):
+                span = (min(left_value, ref_x),
+                        max(left_value, ref_x))
                 if ("DistanceX", round(span[0], 2),
                         round(span[1], 2)) not in seen_spans:
                     seq["CX"] += 1
                     add("DistanceX", [f"Vertex{left_index}",
                                       f"Vertex{centre_index}"],
-                        abs(cx - left_value) / scale, FMT_DIST,
-                        ((left_value + cx) / 2.0,
+                        abs(ref_x - left_value) / scale, FMT_DIST,
+                        ((left_value + ref_x) / 2.0,
                          miny - max(2.5, 0.04 * max(width, height))),
                         span, "x", f"CX{seq['CX']}")
                     seen_spans.add(("DistanceX", round(span[0], 2),
                                     round(span[1], 2)))
             if (bottom_index is not None and bottom_value is not None
-                    and abs(cy - bottom_value) > 1e-6):
-                span = (min(bottom_value, cy), max(bottom_value, cy))
+                    and abs(ref_y - bottom_value) > 1e-6):
+                span = (min(bottom_value, ref_y),
+                        max(bottom_value, ref_y))
                 if ("DistanceY", round(span[0], 2),
                         round(span[1], 2)) not in seen_spans:
                     seq["CY"] += 1
                     add("DistanceY", [f"Vertex{bottom_index}",
                                       f"Vertex{centre_index}"],
-                        abs(cy - bottom_value) / scale, FMT_DIST,
+                        abs(ref_y - bottom_value) / scale, FMT_DIST,
                         (maxx + max(2.5, 0.04 * max(width, height)),
-                         (bottom_value + cy) / 2.0),
+                         (bottom_value + ref_y) / 2.0),
                         span, "y", f"CY{seq['CY']}")
                     seen_spans.add(("DistanceY", round(span[0], 2),
                                     round(span[1], 2)))

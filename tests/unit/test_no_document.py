@@ -51,11 +51,27 @@ class _Doc:
         self.save()
 
 
+class _FakePrefs:
+    def __init__(self):
+        self.values = {"GlobalUpdateDrawings": True,
+                       "AllowPageOverride": False}
+
+    def GetBool(self, name, default=False):
+        return bool(self.values.get(name, default))
+
+    def SetBool(self, name, value):
+        self.values[name] = bool(value)
+
+
 class _FakeApp:
     def __init__(self):
         self._docs = {}
         self.ActiveDocument = None
         self.opened = []
+        self.prefs = _FakePrefs()
+
+    def ParamGet(self, path):
+        return self.prefs
 
     def listDocuments(self):
         return dict(self._docs)
@@ -211,6 +227,27 @@ def test_open_document_opens_and_activates(app, tmp_path):
     assert r.success, r.error
     assert app.opened == [str(f)]
     assert app.ActiveDocument.FileName == str(f)
+
+
+def test_open_document_suspends_techdraw_updates_during_restore(
+        app, tmp_path):
+    from freecad_ai.tools import freecad_tools as ft
+    f = tmp_path / "drawing.FCStd"
+    f.write_bytes(b"PK")
+    seen = []
+    original_open = app.openDocument
+
+    def spy(path):
+        seen.append((app.prefs.values["GlobalUpdateDrawings"],
+                     app.prefs.values["AllowPageOverride"]))
+        return original_open(path)
+
+    app.openDocument = spy
+    r = ft._handle_open_document(path=str(f))
+    assert r.success, r.error
+    assert seen == [(False, False)]
+    assert app.prefs.values["GlobalUpdateDrawings"] is True
+    assert app.prefs.values["AllowPageOverride"] is False
 
 
 def test_open_document_missing_file_fails_without_opening(app, tmp_path):

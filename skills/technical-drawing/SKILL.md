@@ -49,9 +49,14 @@ template, title block, and collision-free layout.
      plans unpinned templates before HLR (enlarging before reducing scale),
      re-plans layout/scale when the template escalates on hard overlaps
      (larger ISO template, portrait→landscape fallback, then smaller
-     standard scale); `"fixed"` keeps the requested sheet. Re-running with
-     the same `page_name` regenerates a stale tool-created page rather than
-     reusing its layout; hand-authored pages are never deleted. Placement
+     standard scale); `"fixed"` keeps the requested sheet. Minimum
+     annotation spacing is enforced: 3 mm between labels, 2 mm between a
+     label and unrelated lines, 12 mm linear/callout step, and view/title/
+     frame clearances; spacing violations block `allow_overlap=false` and
+     feed density escalation. Re-running with the same `page_name`
+     regenerates a stale tool-created page rather than reusing its layout
+     and cleans up older auto-suffixed generated duplicates; hand-authored
+     pages are never deleted. Placement
      accounts for text boxes, leaders, extension/dimension lines, views, the
      title block and existing manual dimensions. Isometric views are not
      dimensioned.
@@ -61,8 +66,10 @@ template, title block, and collision-free layout.
    scale or view layout, so regenerate with `export_drawing` if the sheet
    needs a larger template or re-fitted scale) and inspect it with
    `check_drawing(page)` (errors = missing/mismatch/corrupt; warnings =
-   overlap/overlap_view/overlap_title_block/out-of-frame/line_crosses_view/
-   leader_crosses_text/line_crosses_text/line_crosses_line). Add a
+   overlap/label_too_close/label_line_too_close/line_too_close/
+   overlap_view/view_too_close/overlap_title_block/title_block_too_close/
+   frame_too_close/out-of-frame/line_crosses_view/leader_crosses_text/
+   line_crosses_text/line_crosses_line). Add a
    single annotation with
    `add_dimension(page, view, type, references)` — never hand-write
    `TechDraw::DrawViewDimension` objects or pick vertex indexes in

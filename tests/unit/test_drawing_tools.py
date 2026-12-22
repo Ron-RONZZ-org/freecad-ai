@@ -1,5 +1,6 @@
 """Tests for the native TechDraw drawing export tool."""
 
+import json
 import sys
 from types import ModuleType, SimpleNamespace
 
@@ -438,6 +439,94 @@ class TestMultiFormatAndReuse:
             formats=["pdf", "dxf"])
         assert result.success is False
         assert "Use: svg, pdf" in result.error
+
+    def test_export_removes_auto_suffixed_stale_page_duplicates(
+            self, gui, doc, tmp_path):
+        stale = doc.addObject("TechDraw::DrawPage", "StaleDup")
+        stale.Name = "WaterCup_Assembly_Sheet_002"
+        stale.Label = "WaterCup Assembly Sheet 002"
+        stale.FCAIExportKey = json.dumps(
+            {"page_name": "WaterCup Assembly Sheet 2"})
+        stale.FCAIGroupName = ""
+        stale.Views = []
+        stale.Template = ""
+        result = dt._handle_export_drawing(
+            "pdf", str(tmp_path / "sheet.pdf"), objects=["Box"],
+            views=["Front"], page_name="WaterCup Assembly Sheet 2")
+        assert result.success, result.error
+        assert doc.getObject("WaterCup_Assembly_Sheet_002") is None
+        assert sum(1 for o in doc.Objects
+                   if o.TypeId == "TechDraw::DrawPage") == 1
+
+
+class TestStaleGeneratedPageCleanup:
+    def test_discovers_auto_suffixed_generated_duplicates(self):
+        pages = [
+            SimpleNamespace(
+                TypeId="TechDraw::DrawPage",
+                Name="WaterCup_Assembly_Sheet_2",
+                Label="WaterCup Assembly Sheet 2",
+                FCAIExportKey='{"page_name": "WaterCup Assembly Sheet 2"}'),
+            SimpleNamespace(
+                TypeId="TechDraw::DrawPage",
+                Name="WaterCup_Assembly_Sheet_002",
+                Label="WaterCup Assembly Sheet 002",
+                FCAIExportKey='{"page_name": "WaterCup Assembly Sheet 2"}'),
+            SimpleNamespace(
+                TypeId="TechDraw::DrawPage",
+                Name="UserSheet",
+                Label="User Sheet",
+                FCAIExportKey=""),
+        ]
+        doc = SimpleNamespace(Objects=pages)
+        found = dx._find_generated_pages_by_name(
+            doc, "WaterCup Assembly Sheet 2")
+        assert [p.Name for p in found] == [
+            "WaterCup_Assembly_Sheet_2",
+            "WaterCup_Assembly_Sheet_002",
+        ]
+
+    def test_remove_generated_page_survives_group_cascading_deletion(self):
+        class Obj:
+            def __init__(self, name, type_id="App::FeaturePython"):
+                self.Name = name
+                self.Label = name
+                self.TypeId = type_id
+
+        class CascadeDoc:
+            def __init__(self):
+                self.objects = {}
+                self._group = None
+
+            def add(self, obj):
+                self.objects[obj.Name] = obj
+                return obj
+
+            def removeObject(self, name):
+                obj = self.objects.pop(name, None)
+                if obj is self._group:
+                    for child in list(getattr(obj, "Views", [])):
+                        self.objects.pop(child.Name, None)
+
+            def getObject(self, name):
+                return self.objects.get(name)
+
+        doc = CascadeDoc()
+        template = doc.add(Obj("Template", "TechDraw::DrawSVGTemplate"))
+        child = doc.add(Obj("ProjItem", "TechDraw::DrawProjGroupItem"))
+        group = doc.add(Obj("ProjGroup", "TechDraw::DrawProjGroup"))
+        group.Views = [child]
+        doc._group = group
+        dim = doc.add(Obj("FCAIDim_Front_Width005",
+                          "TechDraw::DrawViewDimension"))
+        page = doc.add(Obj("WaterCup_Assembly_Sheet_2", "TechDraw::DrawPage"))
+        page.FCAIExportKey = '{"page_name": "WaterCup Assembly Sheet 2"}'
+        page.FCAIGroupName = "ProjGroup"
+        page.Template = template
+        page.Views = [group, dim]
+
+        dx._remove_generated_page(doc, page)
+        assert doc.objects == {}
 
 
 class TestPageLayoutMath:

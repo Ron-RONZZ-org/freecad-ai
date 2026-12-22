@@ -14,10 +14,16 @@ from .common import (
 )
 
 _DIMENSION_PADDING = 12.0
-# Per-view annotation band reserved when dimensioning is enabled.  Together
-# with normal view spacing this leaves room for dimension lanes/callout
-# columns without pushing them into neighbouring views or the frame.
+# Per-view annotation band reserved when dimensioning is enabled.  Larger
+# multi-view sheets need room for dimension lanes/callout columns on every
+# side of a view; the reserve grows with the number of projected views.
 _ANNOTATION_MARGIN = 8.0
+_ANNOTATION_MARGIN_PER_VIEW = 1.5
+
+
+def _annotation_margin_for_views(view_names):
+    return _ANNOTATION_MARGIN + _ANNOTATION_MARGIN_PER_VIEW * max(
+        0, len(list(view_names or [])) - 1)
 
 
 def _projection_sample_points(sources):
@@ -300,8 +306,8 @@ def _plan_projection_layout(page, sources, view_names, projection,
     annotation_margin = 0.0
     if dimensions:
         padding = max(padding, _DIMENSION_PADDING)
-        annotation_margin = _ANNOTATION_MARGIN
-        spacing_candidates = (14.0, 12.0, 10.0, 8.0)
+        annotation_margin = _annotation_margin_for_views(view_names)
+        spacing_candidates = (16.0, 14.0, 12.0, 10.0, 8.0)
     else:
         spacing_candidates = (14.0, 12.0, 10.0, 8.0, 5.0, 3.0)
     best = None

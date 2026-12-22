@@ -6,7 +6,13 @@ from .common import (
     parse_dimension_mode,
 )
 from .footprint import (
+    MIN_FRAME_GAP_MM,
+    MIN_LABEL_GAP_MM,
+    MIN_LINE_GAP_MM,
+    MIN_VIEW_GAP_MM,
     box_inside,
+    box_inside_margin,
+    boxes_distance,
     boxes_overlap,
     dimension_fontsize,
     dimension_format,
@@ -18,10 +24,12 @@ from .candidates import geometry_for_dimension
 from .segments import (
     DIMENSION,
     EXTENSION,
+    segment_box_distance,
+    segment_distance,
     segment_intersects_box,
     segment_relation,
 )
-from .solver import _notable_line_relation
+from .solver import _notable_line_relation, _segments_need_spacing
 from .spec import (
     build_dimension_spec,
     view_geometry_from_view,
@@ -117,7 +125,7 @@ def _callout_text_vertical(kind, refs, view, geom, anchor, group):
     return False
 
 
-def _boxes_overlap(a, b, tol=0.5):
+def _boxes_overlap(a, b, tol=0.0):
     return boxes_overlap(a, b, clearance=-tol)
 
 
@@ -329,6 +337,15 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
                     "boxes": [[round(c, 2) for c in gi.label_box],
                               [round(c, 2) for c in gj.label_box]],
                 })
+            elif boxes_overlap(
+                    gi.label_box, gj.label_box, MIN_LABEL_GAP_MM):
+                warnings.append({
+                    "kind": "label_too_close",
+                    "dims": [geometries[i][0], geometries[j][0]],
+                    "gap": round(boxes_distance(
+                        gi.label_box, gj.label_box), 2),
+                    "min_gap": MIN_LABEL_GAP_MM,
+                })
             for seg in gi.segments:
                 if segment_intersects_box(seg, gj.label_box):
                     warnings.append({
@@ -336,6 +353,15 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
                                  if seg.kind in ("leader", "corridor")
                                  else "line_crosses_text"),
                         "dims": [geometries[i][0], geometries[j][0]],
+                    })
+                elif segment_box_distance(
+                        seg, gj.label_box) < MIN_LINE_GAP_MM:
+                    warnings.append({
+                        "kind": "label_line_too_close",
+                        "dims": [geometries[i][0], geometries[j][0]],
+                        "gap": round(segment_box_distance(
+                            seg, gj.label_box), 2),
+                        "min_gap": MIN_LINE_GAP_MM,
                     })
             for seg in gj.segments:
                 if segment_intersects_box(seg, gi.label_box):
@@ -345,16 +371,35 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
                                  else "line_crosses_text"),
                         "dims": [geometries[j][0], geometries[i][0]],
                     })
+                elif segment_box_distance(
+                        seg, gi.label_box) < MIN_LINE_GAP_MM:
+                    warnings.append({
+                        "kind": "label_line_too_close",
+                        "dims": [geometries[j][0], geometries[i][0]],
+                        "gap": round(segment_box_distance(
+                            seg, gi.label_box), 2),
+                        "min_gap": MIN_LINE_GAP_MM,
+                    })
             for sea in gi.segments:
                 for seb in gj.segments:
                     relation = segment_relation(sea, seb)
-                    if not _notable_line_relation(sea, seb, relation):
+                    if _notable_line_relation(sea, seb, relation):
+                        warnings.append({
+                            "kind": "line_crosses_line",
+                            "dims": [geometries[i][0], geometries[j][0]],
+                            "relation": relation,
+                        })
                         continue
-                    warnings.append({
-                        "kind": "line_crosses_line",
-                        "dims": [geometries[i][0], geometries[j][0]],
-                        "relation": relation,
-                    })
+                    if not _segments_need_spacing(sea, seb):
+                        continue
+                    distance = segment_distance(sea, seb)
+                    if distance < MIN_LINE_GAP_MM:
+                        warnings.append({
+                            "kind": "line_too_close",
+                            "dims": [geometries[i][0], geometries[j][0]],
+                            "gap": round(distance, 2),
+                            "min_gap": MIN_LINE_GAP_MM,
+                        })
 
     view_boxes = []
     for geom in geoms:
@@ -366,12 +411,20 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
             view_boxes.append((geom.name, vbox))
     for name, _dim_view, box, _anchor in boxes:
         for view_name, vbox in view_boxes:
-            if _boxes_overlap(box, vbox, tol=0.25):
+            if _boxes_overlap(box, vbox):
                 warnings.append({
                     "kind": "overlap_view",
                     "dim": name, "view": view_name,
                     "box": [round(c, 2) for c in box],
                     "view_box": [round(c, 2) for c in vbox],
+                })
+                break
+            if boxes_overlap(box, vbox, MIN_VIEW_GAP_MM):
+                warnings.append({
+                    "kind": "view_too_close",
+                    "dim": name, "view": view_name,
+                    "gap": round(boxes_distance(box, vbox), 2),
+                    "min_gap": MIN_VIEW_GAP_MM,
                 })
                 break
     for dim_name, own_view, annotation in geometries:
@@ -398,10 +451,16 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
         band_top = min(frame[1] + frame[3], ty + th + 20.0)
         title_box = (tx, ty, tx + tw, max(ty + th, band_top))
         for name, _dim_view, box, _anchor in boxes:
-            if _boxes_overlap(box, title_box, tol=0.25):
+            if _boxes_overlap(box, title_box):
                 warnings.append({
                     "kind": "overlap_title_block", "dim": name,
                     "box": [round(c, 2) for c in box],
+                })
+            elif boxes_overlap(box, title_box, MIN_FRAME_GAP_MM):
+                warnings.append({
+                    "kind": "title_block_too_close", "dim": name,
+                    "gap": round(boxes_distance(box, title_box), 2),
+                    "min_gap": MIN_FRAME_GAP_MM,
                 })
     if frame is not None:
         for name, _dim_view, box, anchor in boxes:
@@ -409,6 +468,12 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
                 warnings.append({
                     "kind": "out_of_frame", "dim": name,
                     "anchor": [round(anchor[0], 2), round(anchor[1], 2)],
+                })
+            elif not box_inside_margin(box, frame, MIN_FRAME_GAP_MM):
+                warnings.append({
+                    "kind": "frame_too_close", "dim": name,
+                    "box": [round(c, 2) for c in box],
+                    "min_gap": MIN_FRAME_GAP_MM,
                 })
 
     seen_warnings = set()
