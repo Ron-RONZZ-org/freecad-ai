@@ -5,9 +5,11 @@ views (visible vertices / edges) rather than from raw model faces, so the
 same description that creates a dimension can also be matched against an
 existing one by the checker.
 
-View-local coordinates are page millimetres (model size × group scale); the
-expected dimension value is divided by the scale so it equals the real-world
-measurement TechDraw reports from ``DrawViewDimension.getRawValue()``.
+View-local coordinates are page millimetres (model size × group scale) in
+the dimension-anchor frame (Y up; TechDraw's visible-geometry Y is converted
+by ``_view_xy``); the expected dimension value is divided by the scale so it
+equals the real-world measurement TechDraw reports from
+``DrawViewDimension.getRawValue()``.
 """
 
 import hashlib
@@ -81,9 +83,21 @@ class DimensionCandidate:
     uid: str = ""
 
 
+def _view_xy(x, y):
+    """Convert a TechDraw view-local geometry point to page/dim coordinates.
+
+    TechDraw's visible edge/vertex coordinates have the opposite Y sign from
+    the page frame used by DrawViewDimension X/Y anchors and exported SVG
+    coordinates (verified on FreeCAD 1.1.4).  Store every ViewGeom point in
+    the dimension-anchor frame (Y up) so spans, label anchors, extension
+    lines and the checker share one coordinate system.
+    """
+    return (float(x), -float(y))
+
+
 def _has_attr_point(obj):
     try:
-        return (float(obj.x), float(obj.y))
+        return _view_xy(obj.x, obj.y)
     except Exception:
         return None
 
@@ -101,11 +115,11 @@ def _edge_geom(index, edge):
         verts = []
     if verts:
         try:
-            p0 = (float(verts[0].Point.x), float(verts[0].Point.y))
+            p0 = _view_xy(verts[0].Point.x, verts[0].Point.y)
         except Exception:
             p0 = None
         try:
-            p1 = (float(verts[-1].Point.x), float(verts[-1].Point.y))
+            p1 = _view_xy(verts[-1].Point.x, verts[-1].Point.y)
         except Exception:
             p1 = None
     tid = ""
@@ -116,7 +130,7 @@ def _edge_geom(index, edge):
         tid = str(curve.TypeId)
         if tid == "Part::GeomCircle":
             c = curve.Center
-            center = (float(c.x), float(c.y))
+            center = _view_xy(c.x, c.y)
             radius = float(curve.Radius)
     except Exception:
         pass

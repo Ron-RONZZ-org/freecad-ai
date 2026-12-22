@@ -48,6 +48,64 @@ class TestFormatting:
 
 
 class TestGeometryModel:
+    def test_view_geometry_normalises_techdraw_y_to_page_frame(self):
+        from freecad_ai.tools.drawing.spec import view_geometry_from_view
+        point = SimpleNamespace(x=10.0, y=3.0)
+        view = SimpleNamespace(
+            Name="ProjItem006", Type="Right",
+            getVisibleVertexes=lambda: [point],
+            getVisibleEdges=lambda: [])
+        geom = view_geometry_from_view(view, 2.0)
+        assert geom.verts == [(10.0, -3.0)]
+
+    def test_linear_options_keep_dimension_line_clear_on_all_sides(self):
+        geom = ViewGeom(
+            name="ProjItem", type="Front", scale=1.0,
+            verts=[(-10, 0), (10, 0)], edges=[])
+        cand = SimpleNamespace(
+            key="k", view_name="ProjItem", view_type="Front",
+            kind="DistanceX", refs=["Vertex0", "Vertex1"],
+            expected=20.0, fmt="%.2w", anchor=(0.0, -3.0),
+            span=(-10.0, 10.0), side="x", uid="DX1")
+        options = dcand.generate_options(
+            cand, (100.0, 100.0), (90.0, 90.0, 110.0, 110.0), geom)
+        above = next(o for o in options
+                     if o.side == "above" and o.lane == 0)
+        below = next(o for o in options
+                     if o.side == "below" and o.lane == 0)
+        above_line = next(s for s in above.geometry.segments
+                          if s.kind == dseg.DIMENSION)
+        below_line = next(s for s in below.geometry.segments
+                          if s.kind == dseg.DIMENSION)
+        assert above_line.a[1] == pytest.approx(115.0)
+        assert above.geometry.label_box[1] > 110.0
+        assert below_line.a[1] == pytest.approx(80.1062, abs=1e-3)
+        assert below.geometry.label_box[3] < 90.0
+
+    def test_vertical_options_keep_dimension_line_clear_on_left(self):
+        geom = ViewGeom(
+            name="ProjItem", type="Front", scale=1.0,
+            verts=[(0, -10), (0, 10)], edges=[])
+        cand = SimpleNamespace(
+            key="k", view_name="ProjItem", view_type="Front",
+            kind="DistanceY", refs=["Vertex0", "Vertex1"],
+            expected=20.0, fmt="%.2w", anchor=(-3.0, 0.0),
+            span=(-10.0, 10.0), side="y", uid="DY1")
+        options = dcand.generate_options(
+            cand, (100.0, 100.0), (90.0, 90.0, 110.0, 110.0), geom)
+        left = next(o for o in options
+                    if o.side == "left" and o.lane == 0)
+        right = next(o for o in options
+                     if o.side == "right" and o.lane == 0)
+        left_line = next(s for s in left.geometry.segments
+                         if s.kind == dseg.DIMENSION)
+        right_line = next(s for s in right.geometry.segments
+                          if s.kind == dseg.DIMENSION)
+        assert left_line.a[0] == pytest.approx(85.0)
+        assert left.geometry.label_box[2] < 90.0
+        assert right_line.a[0] == pytest.approx(119.8938, abs=1e-3)
+        assert right.geometry.label_box[0] > 110.0
+
     def test_linear_geometry_offsets_dimension_line_from_text_anchor(self):
         geom = ViewGeom(
             name="ProjItem", type="Front", scale=1.0,
@@ -152,6 +210,19 @@ class TestSolver:
             [a, b], self._scene(), seed=1)
         assert any(w["kind"] == "leader_crosses_text" for w in warnings)
 
+    def test_dimension_line_crossing_own_view_is_a_hard_conflict(self):
+        scene = solver.StaticScene(
+            frame=(0.0, 0.0, 200.0, 200.0), title_box=None,
+            view_boxes=(("Front", (40.0, 40.0, 60.0, 60.0)),))
+        line = dseg.normalize_segment(
+            (30.0, 50.0), (70.0, 50.0), dseg.DIMENSION)
+        group = _group("a", "Front", [
+            _option("a", (0, 0, 5, 5), 0.0, segments=(line,)),
+        ])
+        _placements, warnings = solver.plan_placements(
+            [group], scene, seed=1)
+        assert any(w["kind"] == "line_crosses_view" for w in warnings)
+
     def test_solver_is_deterministic(self):
         groups = [
             _group("a", "Front", [
@@ -209,3 +280,12 @@ class TestToolParameters:
         assert params["density_policy"].default == "auto"
         assert params["allow_overlap"].default is True
         assert params["density_policy"].enum == ["auto", "fixed"]
+
+    def test_dimension_drawing_is_annotation_only(self):
+        from freecad_ai.tools.drawing.tools import DIMENSION_DRAWING
+        names = [p.name for p in DIMENSION_DRAWING.parameters]
+        assert "page" in names
+        assert "allow_overlap" in names
+        assert "density_policy" not in names
+        assert "never changes the page template" in \
+            DIMENSION_DRAWING.description

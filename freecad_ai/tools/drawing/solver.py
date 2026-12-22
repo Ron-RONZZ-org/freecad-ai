@@ -13,6 +13,7 @@ import random
 from .footprint import boxes_overlap, box_inside
 from .segments import (
     CORRIDOR,
+    DIMENSION,
     EXTENSION,
     LEADER,
     segment_intersects_box,
@@ -89,7 +90,11 @@ def _static_conflicts(geom, own_view, scene):
                 seg, scene.title_box):
             hard.append("line_crosses_title_block")
         for name, view_box in scene.view_boxes:
-            if name != own_view and segment_intersects_box(seg, view_box):
+            if not segment_intersects_box(seg, view_box):
+                continue
+            # Extension lines legitimately start at the feature on their own
+            # view, but the dimension line must stay clear of that view too.
+            if name != own_view or seg.kind == DIMENSION:
                 hard.append("line_crosses_view")
         for fixed in scene.fixed_geometries:
             for other in fixed.segments:

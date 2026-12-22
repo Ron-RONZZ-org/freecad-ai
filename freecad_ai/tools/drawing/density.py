@@ -4,9 +4,14 @@ When the conflict-aware placer cannot fit every dimension without hard
 overlaps, try a deterministic escalation ladder before falling back to a
 best-effort placement with warnings:
 
-1. use a larger standard ISO template when the caller did not pin one,
+1. use a larger standard ISO template when the caller did not pin one
+   (initial layout planning also evaluates unpinned variants before HLR;
+   every template switch re-plans scale, spacing and view positions),
 2. reduce to the next smaller standard scale,
 3. keep all candidates and report remaining conflicts (never truncate).
+
+`dimension_drawing` is annotation-only and does not apply this ladder; it
+never switches templates or rescales (regenerate with `export_drawing`).
 """
 
 import os

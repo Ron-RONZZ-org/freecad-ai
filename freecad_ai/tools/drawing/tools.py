@@ -5,7 +5,6 @@ from ..freecad_tools import _with_undo
 from . import annotate as _annotate
 from . import check as _check
 from . import density as _density
-from . import layout as _layout
 from .export import _handle_export_drawing, _show_and_update_page
 from .preview import decode_preview_png, render_page_preview
 
@@ -44,8 +43,7 @@ def _active_doc():
     return App.ActiveDocument
 
 
-def _handle_dimension_drawing(page, mode="full", density_policy="auto",
-                              allow_overlap=True):
+def _handle_dimension_drawing(page, mode="full", allow_overlap=True):
     def do(doc):
         page_obj = _find_page(doc, page)
         if page_obj is None:
@@ -58,66 +56,22 @@ def _handle_dimension_drawing(page, mode="full", density_policy="auto",
                 success=False, output="",
                 error=f"No DrawProjGroup on page {page_obj.Name}: "
                       "export or create the projection first")
-        try:
-            policy = _density.parse_density_policy(density_policy)
-        except ValueError as exc:
-            return ToolResult(success=False, output="", error=str(exc))
         allow_overlap_value = (allow_overlap
                                if isinstance(allow_overlap, bool)
                                else str(allow_overlap).strip().lower() not in (
                                    "0", "false", "no", "off", ""))
-        template = str(getattr(
-            getattr(page_obj, "Template", None), "Template", "") or "")
-        variants = _density.template_escalation(
-            template, allow_enlarge=(policy == "auto"))
-        template_pos = 0
-        attempts = []
-        lines_extra = []
-        manifest = {}
-        report = {}
-        while True:
+        try:
+            manifest, created = _annotate.apply_dimensions(
+                doc, page_obj, group, mode=mode)
+        except ValueError as exc:
+            return ToolResult(success=False, output="", error=str(exc))
+        if created:
             try:
-                manifest, created = _annotate.apply_dimensions(
-                    doc, page_obj, group, mode=mode)
-            except ValueError as exc:
-                return ToolResult(success=False, output="", error=str(exc))
-            if created:
-                try:
-                    doc.recompute()
-                except Exception:
-                    pass
-            report = _check.check_page_dimensions(
-                doc, page_obj, group=group, mode=manifest.get("mode", mode))
-            hard = _density.hard_overlap_warnings(manifest, report)
-            attempts.append({
-                "template": variants[template_pos] if variants else template,
-                "hard_overlaps": len(hard),
-            })
-            if (hard and policy == "auto"
-                    and template_pos + 1 < len(variants)):
-                template_pos += 1
-                next_template = variants[template_pos]
-                lines_extra.append(
-                    f"Escalating sheet density to "
-                    f"{next_template.split('/')[-1]} ({len(hard)} overlap(s))")
-                _annotate.remove_auto_dimensions(doc, page_obj)
-                try:
-                    page_obj.Template.Template = next_template
-                    doc.recompute()
-                    try:
-                        _show_and_update_page(page_obj)
-                    except Exception:
-                        pass
-                    _layout._layout_projection_page(doc, page_obj, group)
-                    _layout._set_template_scale_text(
-                        getattr(page_obj, "Template", None),
-                        getattr(group, "Scale", 1.0))
-                except Exception as exc:
-                    return ToolResult(
-                        success=False, output="",
-                        error=f"Sheet density escalation failed: {exc}")
-                continue
-            break
+                doc.recompute()
+            except Exception:
+                pass
+        report = _check.check_page_dimensions(
+            doc, page_obj, group=group, mode=manifest.get("mode", mode))
         hard = _density.hard_overlap_warnings(manifest, report)
         if hard and not allow_overlap_value:
             kinds = ", ".join(sorted({
@@ -126,10 +80,10 @@ def _handle_dimension_drawing(page, mode="full", density_policy="auto",
                 success=False, output="",
                 error=(f"Dimension placement has {len(hard)} overlap(s) on "
                        f"{page_obj.Label} ({kinds}). Pass allow_overlap=true "
-                       f"to allow hard overlaps."),
+                       f"to allow hard overlaps, or regenerate the sheet with "
+                       f"export_drawing."),
                 data={"dimensions": manifest, "dimension_check": report,
-                      "density": {"policy": policy, "attempts": attempts,
-                                  "hard_overlaps": len(hard)}})
+                      "hard_overlaps": len(hard)})
         counts = manifest.get("counts", {})
         lines = [
             f"Dimensioned {page_obj.Label}: {counts.get('created', 0)} created, "
@@ -137,7 +91,11 @@ def _handle_dimension_drawing(page, mode="full", density_policy="auto",
             f"{counts.get('unresolved', 0)} unresolved; "
             f"{report.get('summary', '')}"
         ]
-        lines.extend(lines_extra)
+        if hard:
+            lines.append(
+                f"  {len(hard)} hard overlap(s) remain; dimension_drawing does "
+                "not change the page layout — regenerate with export_drawing "
+                "if a larger sheet or re-fitted scale is needed.")
         for item in report.get("missing", [])[:20]:
             lines.append(
                 f"  MISSING {item['view']} {item.get('dimension_kind', '?')} "
@@ -145,8 +103,7 @@ def _handle_dimension_drawing(page, mode="full", density_policy="auto",
         return ToolResult(
             success=True, output="\n".join(lines),
             data={"dimensions": manifest, "dimension_check": report,
-                  "density": {"policy": policy, "attempts": attempts,
-                              "hard_overlaps": len(hard)}})
+                  "hard_overlaps": len(hard)})
 
     return _with_undo(f"Dimension drawing {page}", do)
 
@@ -272,9 +229,12 @@ EXPORT_DRAWING = ToolDefinition(
         "`dimensions=\"overall\"` adds only overall sizes + full-circle "
         "diameters; `\"none\"` adds none. The conflict-aware placer checks "
         "text boxes, leaders, extension lines and dimension lines; with "
-        "`density_policy=\"auto\"` (default) an unpinned default template may "
-        "escalate to a larger ISO sheet or smaller standard scale when hard "
-        "overlaps remain. Missing/mismatched dimensions block export unless "
+        "`density_policy=\"auto\"` (default) an unpinned template is planned "
+        "against larger ISO variants before HLR and any template escalation "
+        "re-plans scale/spacing/view positions (or reduces the standard scale "
+        "when hard overlaps remain); stale or re-keyed tool-created sheets "
+        "with the same page_name are regenerated. Missing/mismatched "
+        "dimensions block export unless "
         "`allow_incomplete=true`; hard overlaps are reported as warnings and "
         "block export only when `allow_overlap=false` (default true). The "
         "result data carries `dimensions` (manifest), `dimension_check` (full "
@@ -363,10 +323,11 @@ DIMENSION_DRAWING = ToolDefinition(
         "rather than duplicated; previously generated FCAIDim_* dimensions "
         "are replaced. Returns the created/adopted manifest and the "
         "dimension check report. Placement checks text boxes, leaders and "
-        "extension/dimension lines; with density_policy=auto (default) an "
-        "overlapping existing sheet may escalate to a larger ISO template. "
-        "Hard overlaps block only when allow_overlap=false. Use "
-        "check_drawing to inspect without modifying."
+        "extension/dimension lines. This tool is annotation-only: it never "
+        "changes the page template, scale or view layout. Hard overlaps "
+        "block only when allow_overlap=false; regenerate the sheet with "
+        "export_drawing when a larger template or re-fitted scale is needed. "
+        "Use check_drawing to inspect without modifying."
     ),
     category="modeling",
     parameters=[
@@ -376,11 +337,6 @@ DIMENSION_DRAWING = ToolDefinition(
                   "full (default) or overall (overall sizes + full-circle "
                   "diameters only)",
                   required=False, default="full"),
-        ToolParam("density_policy", "string",
-                  "Sheet density policy: auto (default; escalate to a larger "
-                  "ISO template when hard overlaps remain) or fixed.",
-                  required=False, default="auto",
-                  enum=["auto", "fixed"]),
         ToolParam("allow_overlap", "boolean",
                   "Allow hard annotation overlaps to remain (default true); "
                   "set false to fail on overlaps.",

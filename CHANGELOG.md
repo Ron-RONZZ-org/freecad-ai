@@ -42,15 +42,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   extension lines and dimension lines; linear candidates include calibrated
   text-to-dimension-line offsets and along-line label shifts, and callouts use
   radial leader candidates with a bounded leader length. The checker shares
-  the same geometry and reports `leader_crosses_text`, `line_crosses_text` and
-  `line_crosses_line` in addition to text overlaps/view/title/out-of-frame
-  warnings. `export_drawing` and `dimension_drawing` accept
-  `density_policy="auto"` (default: enlarge an unpinned ISO template,
+  the same geometry and reports `leader_crosses_text`, `line_crosses_text`,
+  `line_crosses_line` and `line_crosses_view` in addition to text
+  overlaps/view/title/out-of-frame warnings. `export_drawing` accepts
+  `density_policy="auto"` (default: plan against unpinned ISO template
+  variants before HLR, re-plan layout/scale when a template escalates,
   including portrait→landscape fallback, then reduce scale when hard overlaps
   remain) and `allow_overlap` (default true; set false to block export on hard
   overlaps). Collision primitives and candidate-ring ideas adapted from
   TechDraw Studio (MIT) with notices in
   `freecad_ai/tools/drawing/THIRD_PARTY_NOTICES.md`.
+- **Dimension text now matches its measured segment.** TechDraw's view-local
+  visible geometry uses the opposite Y sign from page/dimension anchors;
+  `view_geometry_from_view` now normalises points into the dimension-anchor
+  frame, so vertical spans, along-line shifts, extension lines and the
+  checker agree with rendering. Linear placement offsets the dimension line
+  by `TEXT_TO_LINE_OFFSET_MM` with the correct sign per side, keeping
+  `above`/`left` dimension lines off the view edge; a dimension line crossing
+  its own view is now a hard placement conflict.
+- **Template escalation no longer leaves drawings tiny on a larger sheet.**
+  `export_drawing` re-plans scale/spacing/view positions when the template
+  changes and validates reuse against a fresh layout plan; stale or re-keyed
+  tool-generated pages with the same `page_name` are removed and regenerated
+  (hand-authored pages are never deleted; pages with user-added objects are
+  refused rather than overwritten). `dimension_drawing` is annotation-only:
+  it never switches templates or rescales; regenerate with `export_drawing`
+  for a re-fitted sheet.
 - **`execute_code` no longer fails to restore a document with TechDraw
   sheets.** A `DrawPage` saved with `KeepUpdated=True` re-projects all its
   views when the document restores; in console mode that HLR runs

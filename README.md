@@ -339,10 +339,10 @@ Tool calling is enabled by default. Disable it by setting `enable_tools: false` 
 | `edit_spreadsheet` | Change, add or remove spreadsheet cells by alias or address |
 | `delete_object` | Delete an object (a Body with its features); refuses while other objects still use it |
 | `export_model` | Export to STL, STEP, or IGES |
-| `export_drawing` | Native TechDraw A4/drawing sheet export to SVG and/or PDF (explicit objects; GUI only; auto-fits/centres views; `dimensions="full"` by default with geometry-derived annotations, leader/line-aware conflict-aware placement, `density_policy="auto"` sheet escalation, `allow_overlap` blocking control + pre-export check; returns preview PNG; reuses compatible sheets) |
-| `dimension_drawing` | Generate/refresh the full geometry-derived dimension set on an existing TechDraw page (overall extents, feature spans, diameters, radii, circle centre positions; adopts existing matching manual dimensions; `density_policy="auto"` can enlarge the template; `allow_overlap` blockable) |
+| `export_drawing` | Native TechDraw A4/drawing sheet export to SVG and/or PDF (explicit objects; GUI only; auto-fits/centres views; `dimensions="full"` by default with geometry-derived annotations, leader/line-aware conflict-aware placement, `density_policy="auto"` template-aware sheet selection/escalation, `allow_overlap` blocking control + pre-export check; returns preview PNG; reuses only up-to-date compatible sheets and regenerates stale tool-created pages) |
+| `dimension_drawing` | Generate/refresh the full geometry-derived dimension set on an existing TechDraw page (overall extents, feature spans, diameters, radii, circle centre positions; adopts existing matching manual dimensions; annotation-only — never changes template/scale/layout; `allow_overlap` blockable) |
 | `add_dimension` | Add one explicit dimension annotation (DistanceX/Y/Distance/Diameter/Radius/Angle) to a TechDraw view with sheet ISO style |
-| `check_drawing` | Read-only dimension check for a TechDraw page: missing/mismatch/corrupt coverage vs geometry spec; overlap/out-of-frame are warnings |
+| `check_drawing` | Read-only dimension check for a TechDraw page: missing/mismatch/corrupt coverage vs geometry spec; overlap/out-of-frame/line-crossing findings are warnings |
 | `preview_drawing` | Render a TechDraw page to a PNG preview image for visual inspection |
 | `import_file` | Import STEP, IGES, BREP, STL, OBJ, DXF or SVG; drawings can become a sketch in a Body |
 | `execute_code` | Fallback: run arbitrary Python |

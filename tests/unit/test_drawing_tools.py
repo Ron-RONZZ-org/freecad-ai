@@ -191,6 +191,10 @@ def doc(monkeypatch):
         def addView(self, view):
             self.Views.append(view)
 
+        def removeView(self, view):
+            if view in self.Views:
+                self.Views.remove(view)
+
         def addProjection(self, name):
             if name not in ("Front", "Top", "Right", "Iso",
                             "FrontTopRight"):
@@ -216,6 +220,9 @@ def doc(monkeypatch):
 
         def getObject(self, name):
             return next((o for o in self.Objects if o.Name == name), None)
+
+        def removeObject(self, name):
+            self.Objects = [o for o in self.Objects if o.Name != name]
 
         def recompute(self):
             pass
@@ -368,17 +375,62 @@ class TestMultiFormatAndReuse:
         assert template.EditableTexts["title"] == "New"
         assert self._count(doc, "TechDraw::DrawPage") == 1
 
-    def test_different_scale_creates_a_new_group(self, gui, doc, tmp_path):
+    def test_different_scale_regenerates_same_page_name(
+            self, gui, doc, tmp_path):
         first = dt._handle_export_drawing(
             "pdf", str(tmp_path / "one.pdf"), objects=["Box"],
             views=["Front"], scale=1.0, page_name="ScaleKey")
         assert first.success, first.error
+        first_name = first.data["page"]
         second = dt._handle_export_drawing(
             "svg", str(tmp_path / "two.svg"), objects=["Box"],
             views=["Front"], scale=2.0, page_name="ScaleKey")
         assert second.success, second.error
         assert second.data["reused"] is False
-        assert self._count(doc, "TechDraw::DrawPage") == 2
+        assert self._count(doc, "TechDraw::DrawPage") == 1
+        assert self._count(doc, "TechDraw::DrawProjGroup") == 1
+        assert self._count(doc, "TechDraw::DrawSVGTemplate") == 1
+        assert doc.getObject(first_name) is None
+        assert second.data["page"] != first_name
+        assert second.data["scale"] == 2.0
+
+    def test_stale_layout_scale_forces_regeneration(
+            self, gui, doc, tmp_path):
+        first = dt._handle_export_drawing(
+            "pdf", str(tmp_path / "one.pdf"), objects=["Box"],
+            views=["Front"], scale=1.0, page_name="StaleSheet")
+        assert first.success, first.error
+        page = doc.getObject(first.data["page"])
+        group = doc.getObject(first.data["proj_group"])
+        group.Scale = 0.2
+        stale_name = page.Name
+        second = dt._handle_export_drawing(
+            "svg", str(tmp_path / "two.svg"), objects=["Box"],
+            views=["Front"], scale=1.0, page_name="StaleSheet")
+        assert second.success, second.error
+        assert second.data["reused"] is False
+        assert doc.getObject(stale_name) is None
+        assert self._count(doc, "TechDraw::DrawPage") == 1
+        assert doc.getObject(second.data["proj_group"]).Scale == 1.0
+
+    def test_regeneration_refuses_page_with_user_dimension(
+            self, gui, doc, tmp_path):
+        first = dt._handle_export_drawing(
+            "pdf", str(tmp_path / "one.pdf"), objects=["Box"],
+            views=["Front"], scale=1.0, page_name="ManualSheet")
+        assert first.success, first.error
+        page = doc.getObject(first.data["page"])
+        group = doc.getObject(first.data["proj_group"])
+        group.Scale = 0.2
+        manual = doc.addObject(
+            "TechDraw::DrawViewDimension", "UserDim_Front_1")
+        page.addView(manual)
+        second = dt._handle_export_drawing(
+            "svg", str(tmp_path / "two.svg"), objects=["Box"],
+            views=["Front"], scale=1.0, page_name="ManualSheet")
+        assert second.success is False
+        assert "user-added object" in second.error
+        assert doc.getObject(page.Name) is page
 
     def test_bad_format_in_formats_lists_choices(self, gui, doc, tmp_path):
         result = dt._handle_export_drawing(
@@ -526,6 +578,172 @@ class TestPageLayoutMath:
         # compact block (which is only ~136 mm wide here).
         assert (bbox[2] - bbox[0]) > 180.0
 
+
+
+def _write_template_svg(path, width_mm, height_mm, frame, title_block):
+    frame_x, frame_y, frame_w, frame_h = frame
+    title_x, title_y, title_w, title_h = title_block
+    path.write_text(
+        f'<svg xmlns="http://www.w3.org/2000/svg" '
+        f'width="{width_mm}mm" height="{height_mm}mm">'
+        f'<rect id="drawing_space_frame" x="{frame_x}" y="{frame_y}" '
+        f'width="{frame_w}" height="{frame_h}"/>'
+        f'<rect id="title_block_frame" x="{title_x}" y="{title_y}" '
+        f'width="{title_w}" height="{title_h}"/>'
+        '</svg>')
+
+
+class TestTemplateAwareLayout:
+    def test_initial_layout_escalates_template_for_larger_scale(
+            self, tmp_path, monkeypatch):
+        a4 = tmp_path / "A4_Portrait_ISO5457_minimal.svg"
+        a3 = tmp_path / "A3_Landscape_ISO5457_minimal.svg"
+        _write_template_svg(
+            a4, 210, 297, (20, 10, 180, 277), (20, 251, 180, 36))
+        _write_template_svg(
+            a3, 420, 297, (20, 10, 390, 277), (230, 251, 180, 36))
+        monkeypatch.setattr(
+            dl, "_projected_view_sizes",
+            lambda sources, views: {"Front": (400.0, 200.0)})
+        template = SimpleNamespace(
+            Template=str(a4), Width="210.0 mm", Height="297.0 mm")
+        page = SimpleNamespace(
+            Template=template, PageWidth="210.0 mm",
+            PageHeight="297.0 mm")
+        index, scale, spacing, area, positions = \
+            dt._plan_projection_layout_with_templates(
+                page, [], ["Front"], "First angle", 1.0,
+                [str(a4), str(a3)], dimensions=False)
+        assert index == 1
+        assert scale == pytest.approx(0.5)
+        assert "Front" in positions
+
+    def test_export_auto_selects_larger_template_before_hlr(
+            self, gui, doc, tmp_path, monkeypatch):
+        a4 = tmp_path / "A4_Portrait_ISO5457_minimal.svg"
+        a3 = tmp_path / "A3_Landscape_ISO5457_minimal.svg"
+        _write_template_svg(
+            a4, 210, 297, (20, 10, 180, 277), (20, 251, 180, 36))
+        _write_template_svg(
+            a3, 420, 297, (20, 10, 390, 277), (230, 251, 180, 36))
+        monkeypatch.setattr(dx, "resolve_template_path", lambda t: str(a4))
+        monkeypatch.setattr(
+            dl, "_projected_view_sizes",
+            lambda sources, views: {"Front": (400.0, 200.0)})
+        result = dt._handle_export_drawing(
+            "svg", str(tmp_path / "auto.svg"), objects=["Box"],
+            views=["Front"], density_policy="auto", page_name="AutoSheet")
+        assert result.success, result.error
+        assert result.data["template"] == str(a3)
+        assert result.data["scale"] == pytest.approx(0.5)
+        template = next(o for o in doc.Objects
+                        if o.TypeId == "TechDraw::DrawSVGTemplate")
+        assert template.Template == str(a3)
+
+    def test_template_escalation_replans_scale_and_layout(
+            self, gui, doc, tmp_path, monkeypatch):
+        calls = {"apply": 0}
+        manifest_bad = {
+            "counts": {"created": 1, "adopted": 0},
+            "placement_warnings": [{"kind": "overlap", "key": "k"}],
+        }
+        manifest_good = {
+            "counts": {"created": 1, "adopted": 0},
+            "placement_warnings": [],
+        }
+        report_bad = {"ok": True, "errors": [], "warnings": [
+            {"kind": "overlap", "dims": ["D1", "D2"]}]}
+        report_good = {"ok": True, "errors": [], "warnings": []}
+
+        def apply_dims(*args, **kwargs):
+            calls["apply"] += 1
+            return ((manifest_bad, []) if calls["apply"] == 1
+                    else (manifest_good, []))
+
+        def fake_plan(page, *args, **kwargs):
+            path = kwargs.get("template_path") or getattr(
+                getattr(page, "Template", None), "Template", "")
+            new_scale = 0.5 if "A3" in str(path) else 1.0
+            return (new_scale, 12.0, (10.0, 10.0, 100.0, 100.0),
+                    {"Front": (0.0, 0.0), "Top": (0.0, -25.0),
+                     "Right": (-25.0, 0.0)})
+
+        monkeypatch.setattr(da, "apply_dimensions", apply_dims)
+        monkeypatch.setattr(
+            dc, "check_page_dimensions",
+            lambda *a, **k: report_bad if calls["apply"] == 1 else report_good)
+        monkeypatch.setattr(
+            dx._density, "template_escalation",
+            lambda path, allow_enlarge=True, limit=2:
+                [path, "/fake/A3_sheet.svg"])
+        monkeypatch.setattr(dx._layout, "_plan_projection_layout", fake_plan)
+        result = dt._handle_export_drawing(
+            "svg", str(tmp_path / "replan.svg"), objects=["Box"],
+            density_policy="auto", page_name="ReplanSheet")
+        assert result.success, result.error
+        group = next(o for o in doc.Objects
+                     if o.TypeId == "TechDraw::DrawProjGroup")
+        assert group.Scale == pytest.approx(0.5)
+        assert result.data["density"]["attempts"][1]["layout_scale"] == \
+            pytest.approx(0.5)
+        assert result.data["template"] == "/fake/A3_sheet.svg"
+
+
+class TestDimensionDrawingAnnotationOnly:
+    def _page(self, doc, monkeypatch, manifest, report):
+        from freecad_ai.tools.drawing import tools as dtools
+        page = doc.addObject("TechDraw::DrawPage", "Existing")
+        page.Label = "Existing"
+        page.Template = SimpleNamespace(
+            Template="/fake/page.svg", EditableTexts={"scale": "1 : 5"})
+        group = doc.addObject("TechDraw::DrawProjGroup", "ProjGroup")
+        group.Views = []
+        group.Scale = 0.2
+        page.FCAIGroupName = group.Name
+        page.Views = [group]
+        monkeypatch.setattr(
+            dtools, "_with_undo", lambda label, fn: fn(doc))
+        monkeypatch.setattr(
+            dtools._annotate, "apply_dimensions",
+            lambda *a, **k: (manifest, []))
+        monkeypatch.setattr(
+            dtools._check, "check_page_dimensions",
+            lambda *a, **k: report)
+        return dtools, page, group
+
+    def test_dimension_drawing_never_switches_template_or_scale(
+            self, doc, monkeypatch):
+        manifest = {
+            "counts": {"created": 1, "adopted": 0, "unresolved": 0},
+            "placement_warnings": [],
+        }
+        report = {"ok": True, "errors": [], "warnings": [],
+                  "summary": "ok"}
+        dtools, page, group = self._page(
+            doc, monkeypatch, manifest, report)
+        result = dtools._handle_dimension_drawing("Existing")
+        assert result.success, result.error
+        assert page.Template.Template == "/fake/page.svg"
+        assert group.Scale == 0.2
+        assert result.data["hard_overlaps"] == 0
+
+    def test_dimension_drawing_overlap_error_points_to_regenerate(
+            self, doc, monkeypatch):
+        manifest = {
+            "counts": {"created": 1, "adopted": 0, "unresolved": 0},
+            "placement_warnings": [],
+        }
+        report = {"ok": True, "errors": [],
+                  "warnings": [{"kind": "overlap", "dims": ["D1", "D2"]}],
+                  "summary": "overlap"}
+        dtools, page, group = self._page(
+            doc, monkeypatch, manifest, report)
+        result = dtools._handle_dimension_drawing(
+            "Existing", allow_overlap=False)
+        assert result.success is False
+        assert "regenerate" in result.error
+        assert page.Template.Template == "/fake/page.svg"
+        assert group.Scale == 0.2
 
 
 class TestTitleBlockPlaceholders:

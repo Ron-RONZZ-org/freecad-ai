@@ -34,11 +34,15 @@ search, optimisation, macro runner, reranker).
   compatibility facade re-exporting its names).
   - `common.py` — shared constants/helpers (`_VIEW_AXES`, `_mm_value`,
     `parse_dimension_mode`, view readiness, circle helper).
-  - `layout.py` — template frame/title rects, standard scale selection and
-    view layout planning (computed before HLR in one projection pass).
-    Dimensioned layouts reserve an annotation band around each view. Stock
-    template paths saved from a stale AppImage mount resolve by basename under
-    the current FreeCAD resource directory.
+  - `layout.py` — template frame/title rects (SVG root width/height parsed
+    in mm), standard scale selection and view layout planning (computed
+    before HLR in one projection pass). Dimensioned layouts reserve an
+    annotation band around each view. `_plan_projection_layout_with_templates`
+    evaluates template variants together with the requested-scale cap
+    (largest scale wins; ties prefer larger spacing then the smaller/first
+    template) so `density_policy="auto"` enlarges the sheet before scaling
+    down. Stock template paths saved from a stale AppImage mount resolve by
+    basename under the current FreeCAD resource directory.
   - `footprint.py` — shared annotation text/footprint model (rendered value
     string via `FormatSpec` with TechDraw `%w` trailing-zero trimming,
     rotated `DistanceY`/callout extent, padding, page-space view
@@ -49,13 +53,16 @@ search, optimisation, macro runner, reranker).
     (MIT, see `THIRD_PARTY_NOTICES.md`).
   - `candidates.py` — concrete placement options with full leader,
     extension and dimension-line geometry; linear candidates use calibrated
-    text-to-line offset and along-line label shifts, callouts use radial
-    leader options with a diameter corridor and max leader length.
+    text-to-line offset (applied per side so the dimension line stays clear
+    of the view on `above`/`left` sides too) and along-line label shifts,
+    callouts use radial leader options with a diameter corridor and max
+    leader length.
   - `solver.py` — conflict-list scoring over candidate options with
     deterministic simulated annealing, greedy initialisation and
     conflict-directed single/pair repair; hard conflicts are text overlap,
-    segment-through-text, view/title/frame violations; line-line crossings
-    are soft except against the title/frame.
+    segment-through-text, view/title/frame violations (including a dimension
+    line crossing its own view; extension lines may start on their own
+    view); line-line crossings are soft except against the title/frame.
   - `density.py` — sheet density escalation policy (`auto`: enlarge an
     unpinned ISO template including portrait→landscape fallback when no
     larger same-orientation stock template exists, then reduce scale;
@@ -66,8 +73,11 @@ search, optimisation, macro runner, reranker).
     and length filtering ignore engraved-text/detail fragments), full circles
     and interrupted-circle arc groups as Diameters, hull/fillet arcs as Radii
     (one per radius), and circle centre positions via centre vertices. No
-    candidate cap; expected values divide by the group scale. Pure and
-    unit-testable (`ViewGeom`/`EdgeGeom`/`DimensionCandidate`).
+    candidate cap; expected values divide by the group scale. View-local
+    geometry points are normalised into the dimension-anchor frame (TechDraw's
+    visible-geometry Y axis is inverted relative to page/dimension Y) by
+    `_view_xy`. Pure and unit-testable
+    (`ViewGeom`/`EdgeGeom`/`DimensionCandidate`).
   - `annotate.py` — creates `DrawViewDimension` objects with the sheet ISO
     style (font 5 mm, arrow 3.5 mm, ISO oriented), places them through the
     global candidate/conflict solver (view geometry, title block,
@@ -80,8 +90,8 @@ search, optimisation, macro runner, reranker).
   - `check.py` — coverage/value/overlap report: missing, mismatch, corrupt,
     extras, adopted; warnings for `overlap`, `overlap_view`,
     `overlap_title_block`, `out_of_frame`, `leader_crosses_text`,
-    `line_crosses_text` and `line_crosses_line` using the shared
-    `AnnotationGeometry` footprint (`ok` is true when no
+    `line_crosses_text`, `line_crosses_line` and `line_crosses_view` using
+    the shared `AnnotationGeometry` footprint (`ok` is true when no
     missing/mismatch/corrupt errors remain).
   - `export.py` — `export_drawing` creates a TechDraw page from explicit
     `objects` (requires GUI), fits views, waits for HLR, applies dimensions
@@ -90,15 +100,25 @@ search, optimisation, macro runner, reranker).
     block export unless `allow_incomplete=true`; hard overlaps block only
     when `allow_overlap=false`, default true), exports SVG/PDF, returns
     `data.dimensions`, `data.dimension_check`, `data.density` and a preview
-    PNG image. `density_policy="auto"` (default) escalates an unpinned sheet
-    in place (larger ISO template, portrait→landscape fallback, then smaller
-    standard scale) when hard overlaps remain; `"fixed"` stays on the
-    requested sheet. Sets template fields as before (`title_block`,
-    placeholders cleared, `sheet_number` default `1 / 1`); relative filenames
-    resolve under the export path.
-  - `tools.py` — ToolDefinitions: `export_drawing`, `dimension_drawing`
-    (`density_policy="auto"`, `allow_overlap=true` default),
-    `add_dimension`, `check_drawing`, `preview_drawing`.
+    PNG image. `density_policy="auto"` (default) plans against unpinned
+    template variants before HLR (enlarge before reducing scale), escalates
+    an unpinned sheet on remaining hard overlaps, and **re-plans scale,
+    spacing and view positions** whenever the template changes (larger ISO
+    template, portrait→landscape fallback, then smaller standard scale);
+    `"fixed"` stays on the requested sheet. Reuse validates the actual
+    template, scale, spacing and view positions against a fresh layout plan;
+    stale or differently-keyed tool-generated pages with the same
+    `page_name` are removed and regenerated (refusing when they contain
+    user-added objects), while hand-authored pages are never deleted. Sets
+    template fields as before (`title_block`, placeholders cleared,
+    `sheet_number` default `1 / 1`); relative filenames resolve under the
+    export path.
+  - `tools.py` — ToolDefinitions: `export_drawing` (`density_policy="auto"`,
+    `allow_overlap=true` default), `dimension_drawing` (`allow_overlap=true`
+    default; annotation-only), `add_dimension`, `check_drawing`,
+    `preview_drawing`. `dimension_drawing` never changes page template,
+    scale or view layout; regenerate with `export_drawing` when a larger
+    sheet/re-fitted layout is needed.
   - `preview.py` — SVG→PNG raster preview via QtSvg (base64).
 - **`progress.py`** — thread-local `progress_context(callback)` /
   `report_progress(message)` for long-running main-thread handlers; the chat
@@ -133,6 +153,10 @@ search, optimisation, macro runner, reranker).
   path. Dimension candidates are never capped; crowding is reported as
   overlap warnings, never as a truncation. Hard overlaps are blockable via
   `allow_overlap=false`; `density_policy` defaults to `auto`.
+- **`dimension_drawing` is annotation-only**: it must not switch templates,
+  rescale or move views. Only `export_drawing` owns page/template/layout
+  changes and regeneration; never delete hand-authored pages (no
+  `FCAIExportKey`).
 - **`macro_runner.resolve_macro_path`** must refuse arbitrary paths unless
   dangerous mode is active; keep the dangerous-mode check at the boundary.
 

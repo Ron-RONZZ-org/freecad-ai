@@ -46,16 +46,22 @@ template, title block, and collision-free layout.
      block export unless `allow_incomplete=true`; hard annotation overlaps
      block only when `allow_overlap=false` (default true) and are otherwise
      reported in `data.dimension_check`. `density_policy="auto"` (default)
-     escalates an unpinned sheet (larger ISO template, portrait→landscape
-     fallback, then smaller standard scale) when hard overlaps remain;
-     `"fixed"` keeps the requested sheet. Placement accounts for text boxes,
-     leaders, extension/dimension lines, views, the title block and existing
-     manual dimensions. Isometric views are not dimensioned.
+     plans unpinned templates before HLR (enlarging before reducing scale),
+     re-plans layout/scale when the template escalates on hard overlaps
+     (larger ISO template, portrait→landscape fallback, then smaller
+     standard scale); `"fixed"` keeps the requested sheet. Re-running with
+     the same `page_name` regenerates a stale tool-created page rather than
+     reusing its layout; hand-authored pages are never deleted. Placement
+     accounts for text boxes, leaders, extension/dimension lines, views, the
+     title block and existing manual dimensions. Isometric views are not
+     dimensioned.
 3. Dimension an EXISTING page with `dimension_drawing(page)` (replaces the
    generated set, adopts manual dimensions with the same measurement;
-   accepts `density_policy` and `allow_overlap`) and inspect it with
+   accepts `allow_overlap`; annotation-only — it never changes template,
+   scale or view layout, so regenerate with `export_drawing` if the sheet
+   needs a larger template or re-fitted scale) and inspect it with
    `check_drawing(page)` (errors = missing/mismatch/corrupt; warnings =
-   overlap/overlap_view/overlap_title_block/out-of-frame/
+   overlap/overlap_view/overlap_title_block/out-of-frame/line_crosses_view/
    leader_crosses_text/line_crosses_text/line_crosses_line). Add a
    single annotation with
    `add_dimension(page, view, type, references)` — never hand-write

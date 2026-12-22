@@ -253,8 +253,12 @@ def _linear_options(cand, origin, bbox_page, geom):
         for side in sides:
             for lane in range(MAX_LINEAR_LANES):
                 offset = DIMENSION_GAP_MM + lane * LANE_STEP_MM
+                # TechDraw renders the dimension line below the text.
+                # "below" has the text nearest the view (offset from the
+                # bottom edge); "above" has the line nearest the view, so
+                # add the text-to-line offset to keep the line clear.
                 y = (bbox_page[1] - offset if side == "below"
-                     else bbox_page[3] + offset)
+                     else bbox_page[3] + offset + TEXT_TO_LINE_OFFSET_MM)
                 for shift_index, x in enumerate(axis_positions):
                     anchor = (x, y)
                     geometry = _linear_geometry(
@@ -279,8 +283,11 @@ def _linear_options(cand, origin, bbox_page, geom):
         for side in sides:
             for lane in range(MAX_LINEAR_LANES):
                 offset = DIMENSION_GAP_MM + lane * LANE_STEP_MM
-                x = (bbox_page[0] - offset if side == "left"
-                     else bbox_page[2] + offset)
+                # TechDraw renders the dimension line right of the text.
+                # "right" has the text nearest the view; "left" has the
+                # line nearest the view, so subtract the offset there.
+                x = (bbox_page[0] - offset - TEXT_TO_LINE_OFFSET_MM
+                     if side == "left" else bbox_page[2] + offset)
                 for shift_index, y in enumerate(axis_positions):
                     anchor = (x, y)
                     geometry = _linear_geometry(

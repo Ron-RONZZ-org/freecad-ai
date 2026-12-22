@@ -15,7 +15,12 @@ from .footprint import (
     view_page_origin,
 )
 from .candidates import geometry_for_dimension
-from .segments import EXTENSION, segment_intersects_box, segment_relation
+from .segments import (
+    DIMENSION,
+    EXTENSION,
+    segment_intersects_box,
+    segment_relation,
+)
 from .solver import _notable_line_relation
 from .spec import (
     build_dimension_spec,
@@ -369,6 +374,20 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
                     "view_box": [round(c, 2) for c in vbox],
                 })
                 break
+    for dim_name, own_view, annotation in geometries:
+        for view_name, vbox in view_boxes:
+            for seg in annotation.segments:
+                if view_name == own_view and seg.kind != DIMENSION:
+                    continue
+                if segment_intersects_box(seg, vbox):
+                    warnings.append({
+                        "kind": "line_crosses_view",
+                        "dim": dim_name, "view": view_name,
+                    })
+                    break
+            else:
+                continue
+            break
 
     try:
         frame, title = _template_layout_rects(page)
