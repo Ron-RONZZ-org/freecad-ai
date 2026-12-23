@@ -24,6 +24,7 @@ from .common import (
     _cross3,
     parse_dimension_mode,
 )
+from .refs import build_geometry_signature
 
 FMT_DIST = "%.2w"
 FMT_DIA = "⌀%.2w"
@@ -81,6 +82,7 @@ class DimensionCandidate:
     span: tuple | None = None     # (lo, hi) along the measurement axis
     side: str = "callout"         # "x" (below/above) | "y" (left/right) | callout
     uid: str = ""
+    geometry_spec: dict = field(default_factory=dict)
 
 
 def _view_xy(x, y):
@@ -393,10 +395,13 @@ def build_dimension_spec(views, mode="full"):
 
         def add(kind, refs, expected, fmt, anchor, span, side, uid):
             key = _candidate_key(view, kind, refs, expected, span)
+            geometry_spec = build_geometry_signature(
+                view, kind, refs, expected)
             candidates.append(DimensionCandidate(
                 key=key, view_name=view.name, view_type=vtype, kind=kind,
                 refs=list(refs), expected=float(expected), fmt=fmt,
-                anchor=anchor, span=span, side=side, uid=uid))
+                anchor=anchor, span=span, side=side, uid=uid,
+                geometry_spec=geometry_spec))
 
         # --- overall extents (one per model axis across ortho views) ---
         x_label = _axis_label(x_axis)

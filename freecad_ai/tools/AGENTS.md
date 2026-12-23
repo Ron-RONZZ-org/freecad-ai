@@ -95,17 +95,26 @@ search, optimisation, macro runner, reranker).
     visible-geometry Y axis is inverted relative to page/dimension Y) by
     `_view_xy`. Pure and unit-testable
     (`ViewGeom`/`EdgeGeom`/`DimensionCandidate`).
+  - `refs.py` — stable geometry signatures for dimension references
+    (`build_geometry_signature`, `resolve_references`,
+    `resolve_dim_references`). TechDraw `EdgeN`/`VertexN` indexes are HLR
+    ordering and can shift between FreeCAD versions; candidates persist a
+    JSON `FCAIGeomSpec` (circle centre/radius or vertex coordinates) so
+    existing dimensions can be validated and re-resolved against current
+    view geometry.
   - `annotate.py` — creates `DrawViewDimension` objects with the sheet ISO
     style (font 5 mm, arrow 3.5 mm, ISO oriented), places them through the
     global candidate/conflict solver (view geometry, title block,
     manual/adopted dimensions are obstacles; linear dimensions use both
     sides and along-line label shifts, callouts use radial leader options),
-    marks them `FCAIDimKey`, adopts existing manual dimensions with the same
-    measurement, and replaces previously generated `FCAIDim_*` dimensions
-    idempotently. Placement warnings are reported in the manifest; candidates
-    are never capped. Also provides `add_manual_dimension` (`UserDim_*`).
+    marks them `FCAIDimKey` and `FCAIGeomSpec`, adopts existing valid manual
+    dimensions with the same measurement, re-resolves existing references by
+    signature, and replaces previously generated `FCAIDim_*` dimensions
+    idempotently. Invalid dimensions and unresolvable references are never
+    adopted. Placement warnings are reported in the manifest; candidates are
+    never capped. Also provides `add_manual_dimension` (`UserDim_*`).
   - `check.py` — coverage/value/overlap report: missing, mismatch, corrupt,
-    extras, adopted; warnings for `overlap`, `label_too_close`,
+    invalid_state, invalid_reference, extras, adopted; warnings for `overlap`, `label_too_close`,
     `label_line_too_close`, `line_too_close`, `overlap_view`,
     `view_too_close`, `overlap_title_block`, `title_block_too_close`,
     `frame_too_close`, `out_of_frame`, `leader_crosses_text`,

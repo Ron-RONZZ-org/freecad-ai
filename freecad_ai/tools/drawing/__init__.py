@@ -4,6 +4,7 @@ Submodules:
 - ``common``   shared helpers/constants
 - ``layout``   template areas, scale selection and view layout
 - ``spec``     geometry-derived dimension candidates (pure, testable)
+- ``refs``     stable geometry signatures and reference re-resolution
 - ``footprint`` shared annotation text/footprint model for placement/checking
 - ``segments`` page-space line collision primitives
 - ``candidates`` placement candidate generation (leaders/extension lines)

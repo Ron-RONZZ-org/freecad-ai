@@ -1,5 +1,6 @@
 """Create, place and reconcile TechDraw dimension annotations."""
 
+import json
 import math
 
 from .common import (
@@ -27,6 +28,12 @@ from .footprint import (
 from .candidates import generate_options
 from .solver import StaticScene, plan_placements
 from .layout import _template_layout_rects
+from .refs import (
+    is_dimension_invalid,
+    parse_geometry_spec,
+    resolve_dim_references,
+    dim_refs,
+)
 from .spec import (
     build_dimension_spec,
     view_geometry_from_view,
@@ -85,6 +92,51 @@ def _set_marker_key(dim, key):
         dim.FCAIDimKey = key
     except Exception:
         pass
+
+
+def _set_geometry_spec(dim, signature):
+    add_property = getattr(dim, "addProperty", None)
+    if callable(add_property) and not hasattr(dim, "FCAIGeomSpec"):
+        try:
+            add_property("App::PropertyString", "FCAIGeomSpec", "FreeCADAI",
+                         "Geometry signature of the dimension candidate")
+        except Exception:
+            pass
+    try:
+        dim.FCAIGeomSpec = json.dumps(signature or {}, ensure_ascii=False,
+                                      sort_keys=True)
+    except Exception:
+        pass
+
+
+def _normalise_existing_dim(dim, view_objs, all_geoms):
+    """Re-resolve an existing dimension's references; False if broken."""
+    if is_dimension_invalid(dim):
+        return False
+    view_name = _dim_ref_view_name(dim)
+    geom = all_geoms.get(view_name)
+    if geom is None:
+        return True
+    new_refs = resolve_dim_references(dim, geom)
+    if new_refs is None:
+        return False
+    view = view_objs.get(view_name)
+    if view is None:
+        view = dim_refs(dim)[0]
+    if view is None:
+        return False
+    _current_view, current_refs = dim_refs(dim)
+    if new_refs != current_refs:
+        try:
+            dim.References2D = [(view, new_refs)]
+        except Exception:
+            return False
+    return True
+
+
+def _dim_ref_view_name(dim):
+    view = dim_refs(dim)[0]
+    return str(getattr(view, "Name", "") or "")
 
 
 def remove_auto_dimensions(doc, page):
@@ -360,16 +412,6 @@ def _existing_dimensions(page, exclude_generated=True):
     return result
 
 
-def _dim_ref_view_name(dim):
-    try:
-        refs = dim.References2D
-        if refs and refs[0]:
-            return str(getattr(refs[0][0], "Name", ""))
-    except Exception:
-        pass
-    return ""
-
-
 def _values_close(a, b):
     if a is None or b is None:
         return False
@@ -429,6 +471,9 @@ def apply_dimensions(doc, page, group, mode="full", spacing=14.0,
             "type": str(getattr(dim, "Type", "")),
             "value": _dimension_value(dim),
             "key": getattr(dim, "FCAIDimKey", None),
+            "geometry_spec": parse_geometry_spec(
+                getattr(dim, "FCAIGeomSpec", None)),
+            "valid": _normalise_existing_dim(dim, view_objs, all_geoms),
             "used": False,
         })
 
@@ -446,7 +491,7 @@ def apply_dimensions(doc, page, group, mode="full", spacing=14.0,
             continue
         match = None
         for info in existing_info:
-            if info["used"]:
+            if info["used"] or not info.get("valid", True):
                 continue
             if info["key"] and info["key"] == cand.key:
                 match = info
@@ -458,6 +503,10 @@ def apply_dimensions(doc, page, group, mode="full", spacing=14.0,
             if info["key"] and info["key"] != cand.key:
                 continue
             if _values_close(info["value"], cand.expected):
+                match = info
+                break
+            if (info.get("geometry_spec")
+                    and info["geometry_spec"] == cand.geometry_spec):
                 match = info
                 break
         if match is not None:
@@ -488,6 +537,7 @@ def apply_dimensions(doc, page, group, mode="full", spacing=14.0,
                 except Exception:
                     pass
                 dim.References2D = [(view, list(cand.refs))]
+                _set_geometry_spec(dim, cand.geometry_spec)
                 dim.FormatSpec = cand.fmt
                 dim.X = float(x)
                 dim.Y = float(y)

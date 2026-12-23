@@ -39,10 +39,13 @@ dialogs, icons, and the PySide2/PySide6 compatibility shim.
   `code_review_dialog.py`, `optimize_dialog.py`, `restore_dialog.py`** —
   supporting dialogs/panels.
 - **`techdraw_dim_refresh.py`** — document observer + Qt timer installed by
-  `InitGui.py`; after a document restore/activate it enforces recompute of
-  zero-valued `FCAIDim_*` dimensions once their projected view geometry is
-  ready (FreeCAD evaluates dimensions before async TechDraw HLR finishes on
-  load, so saved auto-dimensions otherwise read 0 until touched).
+  `InitGui.py`; after a document restore/activate it re-resolves stored
+  `FCAIGeomSpec` signatures and enforces recompute of zero-valued
+  `FCAIDim_*` dimensions once their projected view geometry is ready (FreeCAD
+  evaluates dimensions before async TechDraw HLR finishes on load, so saved
+  auto-dimensions otherwise read 0 until touched). `Invalid`/`Error`
+  dimensions are skipped and each view-geometry state is attempted at most
+  `_MAX_ATTEMPTS` times so broken dimensions do not trigger a recompute loop.
 - **`sandbox_confirm.py`** — explicit `QMessageBox` confirmation used by
   `chat_widget._execute_tool_call` and `code_review_dialog` when a tool result
   reports `sandbox_restore_failed`; only a Yes click approves skipping the
