@@ -365,6 +365,7 @@ class TestAnnotate:
             assert dim.ViewObject.Arrowsize == da.ARROW_SIZE_MM
             assert dim.ViewObject.ArrowStyle == "Filled arrow"
             assert dim.FCAIDimKey
+            assert dim.FCAIGeomSpec
 
     def test_reapply_replaces_without_duplicating(self):
         doc, page, group, view = self._setup()
@@ -505,6 +506,24 @@ class TestCheck:
         report = dc.check_page_dimensions(doc, page, group=group, mode="full")
         assert report["ok"] is False
         assert any(e["kind"] == "corrupt" for e in report["errors"])
+
+    def test_invalid_state_is_an_error(self):
+        doc, page, group, manifest = self._setup()
+        dim = doc.getObject(manifest["created"][0]["name"])
+        dim.State = ["Touched", "Invalid"]
+        report = dc.check_page_dimensions(doc, page, group=group, mode="full")
+        assert report["ok"] is False
+        assert any(e["kind"] == "invalid_state" for e in report["errors"])
+
+    def test_stale_reference_is_an_error(self):
+        doc, page, group, manifest = self._setup()
+        dim = doc.getObject(manifest["created"][0]["name"])
+        dim.FCAIGeomSpec = ""
+        dim.References2D = [(group.Views[0], ["Vertex999"])]
+        report = dc.check_page_dimensions(doc, page, group=group, mode="full")
+        assert report["ok"] is False
+        assert any(e["kind"] in ("invalid_reference", "missing")
+                   for e in report["errors"])
 
     def test_overlap_is_a_warning_not_an_error(self):
         doc, page, group, manifest = self._setup()

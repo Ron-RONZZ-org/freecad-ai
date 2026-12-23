@@ -65,3 +65,38 @@ def test_refresh_doc_noop_when_no_dims_ready():
     tdr._refresh_doc(doc)
     assert d.recomputed == 0
     assert doc.recomputes == []
+
+
+class _StatefulDim(_Dim):
+    def __init__(self, name, value, view, state=None):
+        super().__init__(name, value, view)
+        self.State = list(state or [])
+
+
+def test_invalid_dims_are_skipped_by_refresh():
+    view = _View(2)
+    invalid = _StatefulDim("FCAIDim_Front_Dia2", 0.0, view,
+                           state=["Touched", "Invalid"])
+    doc = _Doc([invalid])
+    assert tdr.dims_needing_refresh(doc) == []
+    assert tdr._has_unresolved_dims(doc) is False
+
+
+def test_same_view_token_is_attempted_only_once():
+    view = _View(2)
+    dim = _StatefulDim("FCAIDim_Front_Height", 0.0, view)
+    doc = _Doc([dim])
+    tdr._refresh_doc(doc)
+    tdr._refresh_doc(doc)
+    assert dim.recomputed == 1
+    assert tdr._has_unresolved_dims(doc) is False
+
+
+def test_invalid_state_clears_pending_wait():
+    view = _View(2)
+    dim = _StatefulDim("FCAIDim_Front_Dia2", 0.0, view,
+                       state=["Invalid"])
+    doc = _Doc([dim])
+    tdr._refresh_doc(doc)
+    assert dim.recomputed == 0
+    assert tdr._has_unresolved_dims(doc) is False

@@ -21,6 +21,7 @@ from .footprint import (
     view_page_origin,
 )
 from .candidates import geometry_for_dimension
+from .refs import is_dimension_invalid, resolve_dim_references
 from .segments import (
     DIMENSION,
     EXTENSION,
@@ -190,6 +191,9 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
     for dim in dims_on_page:
         view_name, refs = _dim_refs(dim)
         raw_value = _dim_value(dim)
+        geom = geom_by_name.get(view_name)
+        refs_valid = (resolve_dim_references(dim, geom) is not None
+                      if geom is not None else None)
         dim_infos.append({
             "dim": dim,
             "name": str(getattr(dim, "Name", "")),
@@ -199,6 +203,8 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
             "value": None if raw_value is _NO_VALUE else raw_value,
             "has_value_method": raw_value is not _NO_VALUE,
             "key": getattr(dim, "FCAIDimKey", None),
+            "invalid_state": is_dimension_invalid(dim),
+            "refs_valid": refs_valid,
             "used": False,
             "status": "",
         })
@@ -239,6 +245,10 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
             value = match["value"]
             if not match["has_value_method"]:
                 match["status"] = "unverified"
+            elif match.get("invalid_state"):
+                match["status"] = "invalid_state"
+            elif match.get("refs_valid") is False:
+                match["status"] = "invalid_reference"
             elif value is None or (
                     abs(value) <= 1e-9 and abs(cand.expected) > 1e-6):
                 match["status"] = "corrupt"
@@ -286,6 +296,20 @@ def check_page_dimensions(doc, page, group=None, mode="full"):
                 "view": cand.view_name,
                 "expected": round(cand.expected, 4),
                 "value": info["value"],
+            })
+        elif info["status"] == "invalid_state":
+            errors.append({
+                "kind": "invalid_state", "dimension": info["name"],
+                "view": cand.view_name,
+                "expected": round(cand.expected, 4),
+                "value": info["value"],
+            })
+        elif info["status"] == "invalid_reference":
+            errors.append({
+                "kind": "invalid_reference", "dimension": info["name"],
+                "view": cand.view_name,
+                "expected": round(cand.expected, 4),
+                "refs": list(info.get("refs") or ()),
             })
         # Adopted = matched via value rather than by our own key.
         if not info["key"]:

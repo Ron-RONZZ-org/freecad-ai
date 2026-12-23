@@ -31,6 +31,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **TechDraw dimensions survive FreeCAD version upgrades (1.1 → 26.3).**
+  Dimension candidates now persist an `FCAIGeomSpec` geometry signature
+  (circle centre/radius or vertex coordinates) and existing dimensions are
+  re-resolved against the current projected view geometry before adoption or
+  recompute; `EdgeN`/`VertexN` indexes from HLR ordering are no longer trusted
+  blindly. `check_drawing` reports `Invalid` states and unresolvable
+  references as errors (`invalid_state`, `invalid_reference`) instead of only
+  zero/mismatched values. The restore observer ignores `Invalid`/`Error`
+  dimensions, attempts each view-geometry state at most three times, and stops
+  retrying broken dimensions — previously an invalid zero-valued `FCAIDim_*`
+  was recomputed every 400 ms for 120 s, flooding the Report view with C++
+  exceptions.
 - **Minimum annotation spacing is enforced across placement and checking.**
   Dimension lanes now use a 12 mm pitch (clearing the text box and
   text-to-line offset), the view-to-first-annotation gap is 8 mm, callout
