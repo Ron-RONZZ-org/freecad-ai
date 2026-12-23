@@ -100,3 +100,13 @@ def test_invalid_state_clears_pending_wait():
     tdr._refresh_doc(doc)
     assert dim.recomputed == 0
     assert tdr._has_unresolved_dims(doc) is False
+
+
+def test_unresolved_signature_is_not_recomputed():
+    view = _View(2)
+    dim = _StatefulDim("FCAIDim_Front_Height", 0.0, view)
+    dim.FCAIGeomSpec = '{"kind":"DistanceX","points":[[0,0],[1,1]]}'
+    doc = _Doc([dim])
+    tdr._refresh_doc(doc)
+    assert dim.recomputed == 0
+    assert tdr._has_unresolved_dims(doc) is False

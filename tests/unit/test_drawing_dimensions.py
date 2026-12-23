@@ -162,7 +162,7 @@ class TestSpec:
 
     def test_fillet_arc_gives_one_radius_per_radius_value(self):
         view = _rect_view("ProjItem", "Front", -25, -25, 25, 25)
-        view.edges.append(_circle_edge(10, 14, 14, 10, sweep=1.57,
+        view.edges.append(_circle_edge(10, -14, -14, 10, sweep=1.57,
                                        closed=False))
         view.edges.append(_circle_edge(11, 14, -14, 10, sweep=1.57,
                                        closed=False))
@@ -170,6 +170,26 @@ class TestSpec:
         radii = [c for c in cands if c.kind == "Radius"]
         assert len(radii) == 1
         assert radii[0].expected == pytest.approx(10.0)
+
+    def test_near_straight_hlr_arc_is_not_a_radius_candidate(self):
+        view = _rect_view("ProjItem", "Front", -25, -25, 25, 25)
+        # 26.3 HLR fits near-straight curves as giant-radius arcs.
+        view.edges.append(_circle_edge(10, -50, 0, 60, sweep=0.02,
+                                       closed=False))
+        cands = ds.build_dimension_spec([view], "full")
+        assert not [c for c in cands if c.kind == "Radius"]
+
+    def test_far_arc_center_does_not_poison_overall_extents(self):
+        view = _rect_view("ProjItem", "Front", -25, -25, 25, 25)
+        view.edges.append(ds.EdgeGeom(
+            index=10, kind="arc", p0=(-1, 25), p1=(1, 25),
+            center=(-500, 0), radius=500, sweep=0.5, length=250.0))
+        # 26.3 exposes the centre of every projected arc as a visible vertex.
+        view.verts.extend([(-1, 25), (1, 25), (-500, 0)])
+        cands = ds.build_dimension_spec([view], "full")
+        by_kind = {c.kind: c for c in cands}
+        assert by_kind["DistanceX"].expected == pytest.approx(50.0)
+        assert by_kind["DistanceY"].expected == pytest.approx(50.0)
 
     def test_centre_position_uses_referenced_vertex_coordinates(self):
         view = _rect_view("ProjItem", "Front", -50, -30, 50, 30)

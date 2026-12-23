@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - **TechDraw dimensions survive FreeCAD version upgrades (1.1 → 26.3).**
+  FreeCAD 26.3's HLR also exposes an arc centre as a visible vertex for every
+  arc and fits near-straight curves as giant-radius arcs; overall extents now
+  use edge endpoints only and arcs sweeping < 0.2 rad are ignored, so 26.3
+  candidate generation no longer produces 300 mm widths or 240 mm radii.
   Dimension candidates now persist an `FCAIGeomSpec` geometry signature
   (circle centre/radius or vertex coordinates) and existing dimensions are
   re-resolved against the current projected view geometry before adoption or

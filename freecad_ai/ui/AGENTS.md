@@ -44,8 +44,9 @@ dialogs, icons, and the PySide2/PySide6 compatibility shim.
   `FCAIDim_*` dimensions once their projected view geometry is ready (FreeCAD
   evaluates dimensions before async TechDraw HLR finishes on load, so saved
   auto-dimensions otherwise read 0 until touched). `Invalid`/`Error`
-  dimensions are skipped and each view-geometry state is attempted at most
-  `_MAX_ATTEMPTS` times so broken dimensions do not trigger a recompute loop.
+  dimensions are skipped, unresolved stored signatures are not recomputed,
+  and each view-geometry state is attempted at most `_MAX_ATTEMPTS` times so
+  broken dimensions do not trigger a recompute loop.
 - **`sandbox_confirm.py`** — explicit `QMessageBox` confirmation used by
   `chat_widget._execute_tool_call` and `code_review_dialog` when a tool result
   reports `sandbox_restore_failed`; only a Yes click approves skipping the

@@ -43,6 +43,10 @@ _COMPONENT_MIN_FRACTION = 0.15
 # tessellation slivers, not feature edges.
 _MIN_LINE_FRACTION = 0.01
 
+# An arc sweeping less than this angle (radians) is a near-straight HLR curve
+# fitted with a giant radius, not a feature fillet.
+_MIN_ARC_SWEEP = 0.2
+
 
 @dataclass
 class EdgeGeom:
@@ -304,8 +308,6 @@ def _real_vertex_indices(view, edges=None):
             points.append(edge.p0)
         if edge.p1:
             points.append(edge.p1)
-        if edge.center:
-            points.append(edge.center)
     if not points:
         return list(range(len(view.verts)))
     indices = []
@@ -502,6 +504,8 @@ def build_dimension_spec(views, mode="full"):
             if edge.index not in significant_edges:
                 continue
             if edge.center is None or not edge.radius:
+                continue
+            if edge.sweep < _MIN_ARC_SWEEP:
                 continue
             gkey = (round(edge.center[0], 1), round(edge.center[1], 1),
                     round(edge.radius, 2))

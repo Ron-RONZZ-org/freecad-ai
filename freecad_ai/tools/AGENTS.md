@@ -87,9 +87,11 @@ search, optimisation, macro runner, reranker).
     across views), significant-component feature spans (connected-component
     and length filtering ignore engraved-text/detail fragments), full circles
     and interrupted-circle arc groups as Diameters, hull/fillet arcs as Radii
-    (one per radius), and circle centre positions via centre vertices (using
-    the referenced vertex coordinates so expected value matches TechDraw's
-    raw value). No
+    (one per radius, ignoring arcs sweeping < `_MIN_ARC_SWEEP`), and circle
+    centre positions via centre vertices (using the referenced vertex
+    coordinates so expected value matches TechDraw's raw value). Overall
+    extents use edge endpoints only — arc-centre vertices exposed by 26.3 are
+    not geometry points. No
     candidate cap; expected values divide by the group scale. View-local
     geometry points are normalised into the dimension-anchor frame (TechDraw's
     visible-geometry Y axis is inverted relative to page/dimension Y) by
