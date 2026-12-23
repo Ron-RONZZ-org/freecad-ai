@@ -127,6 +127,87 @@ def segment_crosses_segments(seg, segments):
     return False
 
 
+def point_to_segment_distance(point, seg):
+    """Shortest distance from *point* to a finite segment."""
+    px, py = point
+    ax, ay = seg.a
+    bx, by = seg.b
+    dx, dy = bx - ax, by - ay
+    length2 = dx * dx + dy * dy
+    if length2 <= EPS:
+        return math.hypot(px - ax, py - ay)
+    t = ((px - ax) * dx + (py - ay) * dy) / length2
+    t = max(0.0, min(1.0, t))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def segment_distance(a, b):
+    """Shortest distance between two finite segments (0 when intersecting)."""
+    if a is None or b is None:
+        return float("inf")
+    if segment_relation(a, b) is not None:
+        return 0.0
+    return min(
+        point_to_segment_distance(a.a, b),
+        point_to_segment_distance(a.b, b),
+        point_to_segment_distance(b.a, a),
+        point_to_segment_distance(b.b, a),
+    )
+
+
+def _segment_box_edges(box):
+    x0, y0, x1, y1 = box
+    corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    edges = []
+    for index in range(4):
+        edge = normalize_segment(
+            corners[index], corners[(index + 1) % 4], DIMENSION)
+        if edge is not None:
+            edges.append(edge)
+    return edges
+
+
+def segment_box_distance(seg, box):
+    """Shortest distance between a segment and an axis-aligned box."""
+    if seg is None or box is None:
+        return float("inf")
+    if segment_intersects_box(seg, box):
+        return 0.0
+    return min(
+        [segment_distance(seg, edge)
+         for edge in _segment_box_edges(box)]
+        or [float("inf")])
+
+
+def segment_box_within(seg, box, gap):
+    """True when *seg* is closer than *gap* to *box* (fast bounds reject)."""
+    if seg is None or box is None:
+        return False
+    if not box_intersects_box(seg.bounds(), box, gap):
+        return False
+    return segment_box_distance(seg, box) < gap
+
+
+def segments_within(a, b, gap):
+    """True when two segments are closer than *gap* (fast bounds reject)."""
+    if a is None or b is None:
+        return False
+    if not box_intersects_box(a.bounds(), b.bounds(), gap):
+        return False
+    return segment_distance(a, b) < gap
+
+
+def segments_share_endpoint(a, b, eps=EPS):
+    """True when two segments meet at a common endpoint."""
+    if a is None or b is None:
+        return False
+    for pa in (a.a, a.b):
+        for pb in (b.a, b.b):
+            if math.hypot(pa[0] - pb[0], pa[1] - pb[1]) <= eps:
+                return True
+    return False
+
+
 def box_intersects_box(a, b, clearance=0.0):
     """Inclusive box overlap helper used by placement/checking."""
     return (a[0] - clearance < b[2] and b[0] - clearance < a[2]

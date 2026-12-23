@@ -171,6 +171,17 @@ class TestSpec:
         assert len(radii) == 1
         assert radii[0].expected == pytest.approx(10.0)
 
+    def test_centre_position_uses_referenced_vertex_coordinates(self):
+        view = _rect_view("ProjItem", "Front", -50, -30, 50, 30)
+        view.edges.append(_circle_edge(10, 10, 5, 4))
+        # Nearest visible vertex to the circle centre is slightly off-centre.
+        view.verts.append((10.03, 5.02))
+        cands = ds.build_dimension_spec([view], "full")
+        cy = next(c for c in cands if c.uid == "CY1")
+        cx = next(c for c in cands if c.uid == "CX1")
+        assert cy.expected == pytest.approx(35.02)
+        assert cx.expected == pytest.approx(60.03)
+
     def test_orphan_vertex_does_not_poison_overall_extent(self):
         view = _rect_view("ProjItem", "Front", -50, -25, 50, 25)
         view.verts.append((500, 500))
@@ -515,6 +526,32 @@ class TestCheck:
         report = dc.check_page_dimensions(doc, page, group=group, mode="full")
         assert report["ok"] is True
         assert any(w["kind"] == "overlap_view" for w in report["warnings"])
+
+    def test_close_labels_and_view_clearance_are_warnings(self):
+        doc, page, group, manifest = self._setup()
+        for entry in manifest["created"]:
+            doc.getObject(entry["name"])._raw = entry["value"]
+        first = doc.getObject(manifest["created"][0]["name"])
+        first.Type = "DistanceX"
+        first.References2D = [(group.Views[0], ["Vertex0", "Vertex1"])]
+        first.FormatSpec = "%.2w"
+        first.X, first.Y = 0.0, -30.0
+        second = doc.addObject("TechDraw::DrawViewDimension", "FCAIDim_Test")
+        second.Type = "DistanceX"
+        second.References2D = [(group.Views[0], ["Vertex0", "Vertex1"])]
+        second.FormatSpec = "%.2w"
+        second.X, second.Y = 11.8, -30.0
+        second._raw = 100.0
+        page.addView(second)
+        report = dc.check_page_dimensions(doc, page, group=group, mode="full")
+        assert any(w["kind"] == "label_too_close"
+                   for w in report["warnings"])
+        # Move the label close to the view edge; it must report clearance too.
+        second.X, second.Y = 0.0, -29.0
+        first.X, first.Y = 40.0, -29.0
+        report = dc.check_page_dimensions(doc, page, group=group, mode="full")
+        assert any(w["kind"] == "view_too_close"
+                   for w in report["warnings"])
 
 
 class TestToolDefinitions:

@@ -14,13 +14,20 @@ from .segments import Segment
 
 FONT_SIZE_MM = 5.0
 ARROW_SIZE_MM = 3.5
-LANE_STEP_MM = 8.0
-DIMENSION_GAP_MM = 5.0
+# Minimum legibility spacing between independent annotations.  The lane step
+# must clear the text box half-extent plus the text-to-line offset (see
+# candidates.TEXT_TO_LINE_OFFSET_MM) and leave the label gap between lanes.
+MIN_LABEL_GAP_MM = 3.0
+MIN_LINE_GAP_MM = 2.0
+MIN_VIEW_GAP_MM = 3.0
+MIN_FRAME_GAP_MM = 3.0
+LANE_STEP_MM = 12.0
+DIMENSION_GAP_MM = 8.0
 TEXT_PADDING_MM = 0.75
-CLEARANCE_MM = 0.5
-CALLOUT_STEP_MM = 8.0
+CLEARANCE_MM = MIN_LABEL_GAP_MM
+CALLOUT_STEP_MM = 12.0
 MAX_LEADER_LENGTH_MM = 45.0
-MAX_LINEAR_LANES = 8
+MAX_LINEAR_LANES = 12
 MAX_CALLOUT_SLOTS = 4
 
 TEXT_CHAR_WIDTH_FACTOR = 0.62
@@ -144,10 +151,25 @@ def boxes_overlap(a, b, clearance=0.0):
             and a[1] - clearance < b[3] and b[1] - clearance < a[3])
 
 
+def boxes_distance(a, b):
+    """Shortest Euclidean gap between two axis-aligned boxes (0 if touching)."""
+    dx = max(a[0] - b[2], b[0] - a[2], 0.0)
+    dy = max(a[1] - b[3], b[1] - a[3], 0.0)
+    return math.hypot(dx, dy)
+
+
 def box_inside(box, rect):
     return (box[0] >= rect[0] and box[1] >= rect[1]
             and box[2] <= rect[0] + rect[2]
             and box[3] <= rect[1] + rect[3])
+
+
+def box_inside_margin(box, rect, margin):
+    """True when *box* stays at least *margin* mm inside *rect*."""
+    return (box[0] >= rect[0] + margin
+            and box[1] >= rect[1] + margin
+            and box[2] <= rect[0] + rect[2] - margin
+            and box[3] <= rect[1] + rect[3] - margin)
 
 
 def dimension_fontsize(dim, default=FONT_SIZE_MM):

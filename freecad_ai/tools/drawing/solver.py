@@ -10,18 +10,33 @@ from dataclasses import dataclass
 import math
 import random
 
-from .footprint import boxes_overlap, box_inside
+from .footprint import (
+    MIN_FRAME_GAP_MM,
+    MIN_LABEL_GAP_MM,
+    MIN_LINE_GAP_MM,
+    MIN_VIEW_GAP_MM,
+    boxes_overlap,
+)
 from .segments import (
     CORRIDOR,
     DIMENSION,
     EXTENSION,
     LEADER,
+    box_intersects_box,
+    segment_box_distance,
+    segment_box_within,
+    segment_distance,
     segment_intersects_box,
     segment_relation,
+    segments_share_endpoint,
+    segments_within,
 )
 
 HARD_WEIGHT = 1000.0
 DEFAULT_SEED = 20261222
+_LINE_CROSS_COST = 25.0
+_LINE_OVERLAP_COST = 30.0
+_LINE_NEAR_FACTOR = 2.0
 
 _BLOCKABLE_KINDS = frozenset({
     "overlap",
@@ -32,7 +47,35 @@ _BLOCKABLE_KINDS = frozenset({
     "line_crosses_text",
     "line_crosses_title_block",
     "line_crosses_view",
+    "label_too_close",
+    "label_line_too_close",
+    "line_too_close",
+    "view_too_close",
+    "title_block_too_close",
+    "frame_too_close",
 })
+
+
+def _box_inside_frame(box, frame, margin=0.0):
+    """Check a label box against a frame given as (x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = frame
+    return (box[0] >= x0 + margin and box[1] >= y0 + margin
+            and box[2] <= x1 - margin and box[3] <= y1 - margin)
+
+
+def _segments_need_spacing(a, b):
+    """Whether two segments must keep the annotation line clearance.
+
+    Extension lines are drafting guides and regularly run close to dimension
+    lines of stacked chains; shared endpoints are intentionally excluded.
+    """
+    if a is None or b is None:
+        return False
+    if a.kind == EXTENSION or b.kind == EXTENSION:
+        return False
+    if segments_share_endpoint(a, b):
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -67,24 +110,27 @@ def _notable_line_relation(a, b, relation):
 def _static_conflicts(geom, own_view, scene):
     """Return (hard_kind_list, soft_cost) for a candidate vs fixed scene."""
     hard = []
-    if not box_inside(geom.label_box, scene.frame):
+    if not _box_inside_frame(geom.label_box, scene.frame):
         hard.append("out_of_frame")
+    elif not _box_inside_frame(
+            geom.label_box, scene.frame, MIN_FRAME_GAP_MM):
+        hard.append("frame_too_close")
     for name, view_box in scene.view_boxes:
         if boxes_overlap(geom.label_box, view_box, 0.0):
             hard.append("overlap_view")
             break
-    if scene.title_box is not None and boxes_overlap(
-            geom.label_box, scene.title_box, 0.0):
-        hard.append("overlap_title_block")
+        if boxes_overlap(geom.label_box, view_box, MIN_VIEW_GAP_MM):
+            hard.append("view_too_close")
+            break
+    if scene.title_box is not None:
+        if boxes_overlap(geom.label_box, scene.title_box, 0.0):
+            hard.append("overlap_title_block")
+        elif boxes_overlap(
+                geom.label_box, scene.title_box, MIN_FRAME_GAP_MM):
+            hard.append("title_block_too_close")
     for fixed in scene.fixed_geometries:
-        if boxes_overlap(geom.label_box, fixed.label_box, 0.0):
-            hard.append("overlap")
-        for seg in geom.segments:
-            if segment_intersects_box(seg, fixed.label_box):
-                hard.append(_segment_label_kind(seg))
-        for seg in fixed.segments:
-            if segment_intersects_box(seg, geom.label_box):
-                hard.append(_segment_label_kind(seg))
+        pair_hard, _soft = _pair_conflicts(geom, fixed)
+        hard.extend(pair_hard)
     for seg in geom.segments:
         if scene.title_box is not None and segment_intersects_box(
                 seg, scene.title_box):
@@ -96,12 +142,26 @@ def _static_conflicts(geom, own_view, scene):
             # view, but the dimension line must stay clear of that view too.
             if name != own_view or seg.kind == DIMENSION:
                 hard.append("line_crosses_view")
-        for fixed in scene.fixed_geometries:
-            for other in fixed.segments:
-                relation = segment_relation(seg, other)
-                if _notable_line_relation(seg, other, relation):
-                    hard.append("line_crosses_line")
     return hard, 0.0
+
+
+def _segment_pair_conflict(sea, seb):
+    """Return (hard_kind, soft_cost) for one pair of annotation segments."""
+    near_gap = MIN_LINE_GAP_MM * _LINE_NEAR_FACTOR
+    if not box_intersects_box(sea.bounds(), seb.bounds(), near_gap):
+        return None, 0.0
+    relation = segment_relation(sea, seb)
+    if _notable_line_relation(sea, seb, relation):
+        return None, (_LINE_CROSS_COST if relation == "cross"
+                      else _LINE_OVERLAP_COST)
+    if not _segments_need_spacing(sea, seb):
+        return None, 0.0
+    if segments_within(sea, seb, MIN_LINE_GAP_MM):
+        return "line_too_close", _LINE_CROSS_COST + _LINE_OVERLAP_COST
+    distance = segment_distance(sea, seb)
+    if distance < near_gap:
+        return None, max(0.0, (near_gap - distance)) * 3.0
+    return None, 0.0
 
 
 def _pair_conflicts(ga, gb):
@@ -110,18 +170,31 @@ def _pair_conflicts(ga, gb):
     soft = 0.0
     if boxes_overlap(ga.label_box, gb.label_box, 0.0):
         hard.append("overlap")
+    elif boxes_overlap(ga.label_box, gb.label_box, MIN_LABEL_GAP_MM):
+        hard.append("label_too_close")
     for seg in ga.segments:
+        if not boxes_overlap(seg.bounds(), gb.label_box,
+                             MIN_LINE_GAP_MM):
+            continue
         if segment_intersects_box(seg, gb.label_box):
             hard.append(_segment_label_kind(seg))
+        elif segment_box_within(seg, gb.label_box, MIN_LINE_GAP_MM):
+            hard.append("label_line_too_close")
     for seg in gb.segments:
+        if not boxes_overlap(seg.bounds(), ga.label_box,
+                             MIN_LINE_GAP_MM):
+            continue
         if segment_intersects_box(seg, ga.label_box):
             hard.append(_segment_label_kind(seg))
+        elif segment_box_within(seg, ga.label_box, MIN_LINE_GAP_MM):
+            hard.append("label_line_too_close")
     for sea in ga.segments:
         for seb in gb.segments:
-            relation = segment_relation(sea, seb)
-            if not _notable_line_relation(sea, seb, relation):
-                continue
-            soft += 2.0 if relation == "cross" else 3.0
+            kind, cost = _segment_pair_conflict(sea, seb)
+            if kind:
+                hard.append(kind)
+            else:
+                soft += cost
     return hard, soft
 
 

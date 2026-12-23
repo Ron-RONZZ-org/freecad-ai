@@ -2,12 +2,15 @@
 
 from types import SimpleNamespace
 import math
+import sys
 
 import pytest
 
 from freecad_ai.tools.drawing import candidates as dcand
+from freecad_ai.tools.drawing import common as dcommon
 from freecad_ai.tools.drawing import density as dense
 from freecad_ai.tools.drawing import footprint as dfp
+from freecad_ai.tools.drawing import layout as dl
 from freecad_ai.tools.drawing import segments as dseg
 from freecad_ai.tools.drawing import solver
 from freecad_ai.tools.drawing.spec import EdgeGeom, ViewGeom
@@ -37,6 +40,15 @@ class TestSegments:
         shared = dseg.normalize_segment((10, 0), (10, 5), dseg.EXTENSION)
         assert dseg.segment_relation(a, shared) is None
 
+    def test_segment_distance_helpers_reject_far_pairs(self):
+        a = dseg.normalize_segment((10, 0), (10, 10), dseg.LEADER)
+        box = (0, 0, 9, 10)
+        assert dseg.segment_box_within(a, box, 1.5) is True
+        assert dseg.segment_box_within(a, box, 0.5) is False
+        b = dseg.normalize_segment((11, 0), (11, 10), dseg.DIMENSION)
+        assert dseg.segments_within(a, b, 1.5) is True
+        assert dseg.segments_within(a, b, 0.5) is False
+
 
 class TestFormatting:
     def test_w_format_trims_trailing_zeros(self):
@@ -45,6 +57,29 @@ class TestFormatting:
         assert dfp.format_dimension_text(3.0436, "%.2w") == "3.04"
         assert dfp.format_dimension_text(80.0, "⌀%.2w") == "⌀80"
         assert dfp.format_dimension_text(3.0, "R%.2w") == "R3"
+
+
+class TestSpacingContract:
+    def test_drawing_lane_step_clears_text_and_line_band(self):
+        label_half = (
+            dfp.FONT_SIZE_MM + 2.0 * dfp.TEXT_PADDING_MM) / 2.0
+        required = (label_half + dcand.TEXT_TO_LINE_OFFSET_MM
+                    + dfp.MIN_LABEL_GAP_MM)
+        assert dfp.LANE_STEP_MM >= required
+        assert dfp.DIMENSION_GAP_MM >= 7.0
+        assert dfp.CALLOUT_STEP_MM >= 10.0
+        assert dfp.MIN_LABEL_GAP_MM >= 3.0
+        assert dfp.MIN_LINE_GAP_MM >= 2.0
+
+    def test_annotation_margin_grows_with_view_count(self):
+        assert dl._annotation_margin_for_views(["Front"]) == pytest.approx(8.0)
+        assert dl._annotation_margin_for_views(
+            ["Front", "Top", "Right", "FrontTopRight"]) == pytest.approx(12.5)
+
+    def test_boxes_distance_returns_gap_between_boxes(self):
+        assert dfp.boxes_distance((0, 0, 10, 5), (13, 0, 20, 5)) == \
+            pytest.approx(3.0)
+        assert dfp.boxes_distance((0, 0, 10, 5), (10, 0, 20, 5)) == 0.0
 
 
 class TestGeometryModel:
@@ -77,9 +112,9 @@ class TestGeometryModel:
                           if s.kind == dseg.DIMENSION)
         below_line = next(s for s in below.geometry.segments
                           if s.kind == dseg.DIMENSION)
-        assert above_line.a[1] == pytest.approx(115.0)
+        assert above_line.a[1] == pytest.approx(118.0)
         assert above.geometry.label_box[1] > 110.0
-        assert below_line.a[1] == pytest.approx(80.1062, abs=1e-3)
+        assert below_line.a[1] == pytest.approx(77.1062, abs=1e-3)
         assert below.geometry.label_box[3] < 90.0
 
     def test_vertical_options_keep_dimension_line_clear_on_left(self):
@@ -101,9 +136,9 @@ class TestGeometryModel:
                          if s.kind == dseg.DIMENSION)
         right_line = next(s for s in right.geometry.segments
                           if s.kind == dseg.DIMENSION)
-        assert left_line.a[0] == pytest.approx(85.0)
+        assert left_line.a[0] == pytest.approx(82.0)
         assert left.geometry.label_box[2] < 90.0
-        assert right_line.a[0] == pytest.approx(119.8938, abs=1e-3)
+        assert right_line.a[0] == pytest.approx(122.8938, abs=1e-3)
         assert right.geometry.label_box[0] > 110.0
 
     def test_linear_geometry_offsets_dimension_line_from_text_anchor(self):
@@ -176,7 +211,7 @@ def _group(key, view_name, options):
 class TestSolver:
     def _scene(self):
         return solver.StaticScene(
-            frame=(0.0, 0.0, 200.0, 200.0), title_box=None,
+            frame=(-10.0, -10.0, 210.0, 210.0), title_box=None,
             view_boxes=())
 
     def test_solver_avoids_overlapping_text_box(self):
@@ -222,6 +257,52 @@ class TestSolver:
         _placements, warnings = solver.plan_placements(
             [group], scene, seed=1)
         assert any(w["kind"] == "line_crosses_view" for w in warnings)
+
+    def test_solver_enforces_minimum_label_spacing(self):
+        a = _group("a", "Front", [
+            _option("a", (0, 0, 10, 5), 5.0),
+            _option("a", (40, 0, 50, 5), 0.0),
+        ])
+        b = _group("b", "Front", [
+            _option("b", (11, 0, 21, 5), 0.0),
+            _option("b", (60, 0, 70, 5), 3.0),
+        ])
+        placements, warnings = solver.plan_placements(
+            [a, b], self._scene(), seed=1)
+        assert warnings == []
+        assert placements["a"][1].label_box == (40, 0, 50, 5)
+        assert placements["b"][1].label_box == (11, 0, 21, 5)
+
+    def test_solver_reports_forced_label_spacing_violation(self):
+        a = _group("a", "Front", [_option("a", (0, 0, 10, 5), 0.0)])
+        b = _group("b", "Front", [_option("b", (11, 0, 21, 5), 0.0)])
+        _placements, warnings = solver.plan_placements(
+            [a, b], self._scene(), seed=1)
+        assert any(w["kind"] == "label_too_close" for w in warnings)
+
+    def test_solver_enforces_label_line_and_line_line_spacing(self):
+        line = dseg.normalize_segment((10, 20), (10, 30), dseg.LEADER)
+        a = _group("a", "Front", [
+            _option("a", (0, 0, 10, 5), 0.0, segments=(line,)),
+        ])
+        near_box = _group("b", "Front", [
+            _option("b", (11, 25, 21, 30), 0.0),
+        ])
+        _placements, warnings = solver.plan_placements(
+            [a, near_box], self._scene(), seed=1)
+        assert any(w["kind"] == "label_line_too_close" for w in warnings)
+        other_line = dseg.normalize_segment((10, 21), (10, 31), dseg.DIMENSION)
+        c = _group("c", "Front", [
+            _option("c", (60, 20, 70, 25), 0.0, segments=(other_line,)),
+        ])
+        d = _group("d", "Front", [
+            _option("d", (80, 20, 90, 25), 0.0,
+                    segments=(dseg.normalize_segment(
+                        (11, 20), (11, 30), dseg.DIMENSION),)),
+        ])
+        _placements, warnings = solver.plan_placements(
+            [c, d], self._scene(), seed=1)
+        assert any(w["kind"] == "line_too_close" for w in warnings)
 
     def test_solver_is_deterministic(self):
         groups = [
@@ -271,6 +352,98 @@ class TestDensityPolicy:
         report = {"warnings": [{"kind": "overlap"}]}
         assert dense.hard_overlap_count(manifest, report) == 1
         assert dense.hard_overlap_count(manifest, {"warnings": []}) == 1
+        spacing = {"placement_warnings": [{"kind": "label_too_close"}]}
+        assert dense.hard_overlap_count(spacing, {"warnings": []}) == 1
+
+
+class _FakePrefs:
+    def __init__(self, values):
+        self.values = dict(values)
+
+    def GetBool(self, name, default=False):
+        return bool(self.values.get(name, default))
+
+    def SetBool(self, name, value):
+        self.values[name] = bool(value)
+
+
+class _FakePageObject:
+    def __init__(self, name, label, keep=True):
+        self.TypeId = "TechDraw::DrawPage"
+        self.Name = name
+        self.Label = label
+        self.KeepUpdated = keep
+        self.Template = None
+        self.Views = []
+        self.purged = 0
+
+    def purgeTouched(self):
+        self.purged += 1
+
+
+class _FakeChild:
+    def __init__(self, name, views=()):
+        self.Name = name
+        self.Views = list(views)
+        self.purged = 0
+
+    def purgeTouched(self):
+        self.purged += 1
+
+
+class _FakePageApp:
+    def __init__(self, doc, prefs):
+        self.ActiveDocument = doc
+        self._prefs = prefs
+
+    def ParamGet(self, path):
+        return self._prefs
+
+
+class TestPageUpdateIsolation:
+    def _doc(self):
+        target = _FakePageObject("Target", "Target Page")
+        other = _FakePageObject("Other", "Other Page")
+        child = _FakeChild("Child")
+        view = _FakeChild("View", [child])
+        template = _FakeChild("Template")
+        other.Views = [view]
+        other.Template = template
+        doc = SimpleNamespace(Objects=[target, other],
+                              getObject=lambda name: {
+                                  "Other": other, "Target": target
+                              }.get(name))
+        return doc, target, other, child, view, template
+
+    def test_isolate_page_updates_suppresses_and_restores(self, monkeypatch):
+        doc, target, other, child, view, template = self._doc()
+        prefs = _FakePrefs({"GlobalUpdateDrawings": True,
+                            "AllowPageOverride": False})
+        monkeypatch.setitem(
+            sys.modules, "FreeCAD", _FakePageApp(doc, prefs))
+        with dcommon.isolate_page_updates(["Target Page"]):
+            assert target.KeepUpdated is True
+            assert other.KeepUpdated is False
+            assert prefs.values["GlobalUpdateDrawings"] is True
+            assert other.purged == 1
+            assert view.purged == 1 and child.purged == 1
+            assert template.purged == 1
+        assert other.KeepUpdated is True
+        assert prefs.values["GlobalUpdateDrawings"] is True
+        assert prefs.values["AllowPageOverride"] is False
+
+    def test_suspend_document_page_updates_restores_preferences(
+            self, monkeypatch):
+        doc = SimpleNamespace(Objects=[])
+        prefs = _FakePrefs({"GlobalUpdateDrawings": True,
+                            "AllowPageOverride": True})
+        monkeypatch.setitem(
+            sys.modules, "FreeCAD", _FakePageApp(doc, prefs))
+        with dcommon.suspend_document_page_updates():
+            assert prefs.values["GlobalUpdateDrawings"] is False
+            assert prefs.values["AllowPageOverride"] is False
+        assert prefs.values["GlobalUpdateDrawings"] is True
+        assert prefs.values["AllowPageOverride"] is True
 
 
 class TestToolParameters:

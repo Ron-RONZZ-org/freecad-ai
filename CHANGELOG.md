@@ -31,6 +31,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Minimum annotation spacing is enforced across placement and checking.**
+  Dimension lanes now use a 12 mm pitch (clearing the text box and
+  text-to-line offset), the view-to-first-annotation gap is 8 mm, callout
+  steps are 12 mm, and label-to-label / label-to-line / line-to-line minimum
+  gaps (3 mm / 2 mm / 2 mm) plus view/title/frame clearances are hard
+  placement conflicts and reported as checker warnings. Short-span labels
+  use an outside clearance; the candidate/checker geometry for centre
+  dimensions now measures the referenced vertex coordinate, matching
+  TechDraw's raw value; `density_policy="auto"` escalates sheet density on
+  spacing violations as well as overlaps. Dimensioned layouts reserve an
+  annotation margin that grows with the number of views.
+- **Stale tool-generated duplicates and TechDraw restore stalls are
+  contained.** `export_drawing` removes old generated pages whose
+  auto-suffixed names still carry the same stored `page_name` (and tolerates
+  cascade-deleted projection-group children during cleanup). Drawing tools
+  isolate their target page by temporarily clearing `KeepUpdated` and
+  touched state on unrelated pages, purge stale state, and restore the flags
+  and TechDraw update preferences afterwards; `open_document` suspends
+  TechDraw's restore-time page updates while opening and restores the
+  preferences afterwards. Existing pages lazily refresh their projection
+  views before dimensioning/checking/previewing when restore skipped HLR.
 - **TechDraw template lookup tolerates stale AppImage mount paths.** Documents
   saved from an AppImage store the old `/tmp/.mount_...` template path; layout
   planning and dimension checks now resolve the stock template by basename

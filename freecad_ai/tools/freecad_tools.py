@@ -3638,7 +3638,10 @@ def _handle_open_document(path: str) -> ToolResult:
         fn = getattr(doc, "FileName", "")
         if fn and os.path.realpath(fn) == os.path.realpath(full):
             return _activate_document(doc, "Already open; switched to")
-    return _activate_document(App.openDocument(full), "Opened")
+    from .drawing.common import suspend_document_page_updates
+    with suspend_document_page_updates():
+        doc = App.openDocument(full)
+    return _activate_document(doc, "Opened")
 
 
 OPEN_DOCUMENT = ToolDefinition(

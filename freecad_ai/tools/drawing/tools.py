@@ -5,8 +5,33 @@ from ..freecad_tools import _with_undo
 from . import annotate as _annotate
 from . import check as _check
 from . import density as _density
-from .export import _handle_export_drawing, _show_and_update_page
+from .common import _projection_is_ready, isolate_page_updates
+from .export import (
+    _handle_export_drawing,
+    _show_and_update_page,
+    _wait_for_projections,
+)
 from .preview import decode_preview_png, render_page_preview
+
+
+def _ensure_page_views(doc, page_obj, group):
+    """Refresh a page's projection views if restoring skipped their HLR."""
+    views = list(getattr(group, "Views", []) or [])
+    if not views or all(_projection_is_ready(v) for v in views):
+        return
+    try:
+        page_obj.touch()
+        group.touch()
+    except Exception:
+        pass
+    for view in views:
+        try:
+            view.touch()
+        except Exception:
+            pass
+    doc.recompute()
+    _show_and_update_page(page_obj)
+    _wait_for_projections(group)
 
 
 def _find_page(doc, name):
@@ -61,6 +86,7 @@ def _handle_dimension_drawing(page, mode="full", allow_overlap=True):
                                else str(allow_overlap).strip().lower() not in (
                                    "0", "false", "no", "off", ""))
         try:
+            _ensure_page_views(doc, page_obj, group)
             manifest, created = _annotate.apply_dimensions(
                 doc, page_obj, group, mode=mode)
         except ValueError as exc:
@@ -105,21 +131,26 @@ def _handle_dimension_drawing(page, mode="full", allow_overlap=True):
             data={"dimensions": manifest, "dimension_check": report,
                   "hard_overlaps": len(hard)})
 
-    return _with_undo(f"Dimension drawing {page}", do)
+    with isolate_page_updates([page]):
+        return _with_undo(f"Dimension drawing {page}", do)
 
 
 def _handle_check_drawing(page, mode="full"):
     try:
-        doc = _active_doc()
-        if doc is None:
-            return ToolResult(success=False, output="",
-                              error="No active document")
-        page_obj = _find_page(doc, page)
-        if page_obj is None:
-            return ToolResult(
-                success=False, output="",
-                error=f"TechDraw page not found: {page!r}")
-        report = _check.check_page_dimensions(doc, page_obj, mode=mode)
+        with isolate_page_updates([page]):
+            doc = _active_doc()
+            if doc is None:
+                return ToolResult(success=False, output="",
+                                  error="No active document")
+            page_obj = _find_page(doc, page)
+            if page_obj is None:
+                return ToolResult(
+                    success=False, output="",
+                    error=f"TechDraw page not found: {page!r}")
+            group = _check._resolve_group(doc, page_obj)
+            if group is not None:
+                _ensure_page_views(doc, page_obj, group)
+            report = _check.check_page_dimensions(doc, page_obj, mode=mode)
     except ValueError as exc:
         return ToolResult(success=False, output="", error=str(exc))
     except Exception as exc:
@@ -159,6 +190,7 @@ def _handle_add_dimension(page, view, dim_type="DistanceX",
         if isinstance(refs, str):
             refs = [refs]
         try:
+            _ensure_page_views(doc, page_obj, group)
             dim = _annotate.add_manual_dimension(
                 doc, page_obj, view_obj, dim_type, refs or [],
                 x=x, y=y, fmt=format)
@@ -178,28 +210,33 @@ def _handle_add_dimension(page, view, dim_type="DistanceX",
                   "type": dim_type, "references": list(refs or []),
                   "value": value})
 
-    return _with_undo(f"Add dimension on {page}", do)
+    with isolate_page_updates([page]):
+        return _with_undo(f"Add dimension on {page}", do)
 
 
 def _handle_preview_drawing(page, width=1400, filename=""):
     try:
-        doc = _active_doc()
-        if doc is None:
-            return ToolResult(success=False, output="",
-                              error="No active document")
-        page_obj = _find_page(doc, page)
-        if page_obj is None:
-            return ToolResult(
-                success=False, output="",
-                error=f"TechDraw page not found: {page!r}")
-        data_b64 = render_page_preview(page_obj, width=width)
-        data = {"page": str(getattr(page_obj, "Name", "")),
-                "width": int(width), "preview": True}
-        if filename:
-            png = decode_preview_png(data_b64)
-            with open(filename, "wb") as handle:
-                handle.write(png)
-            data["filename"] = filename
+        with isolate_page_updates([page]):
+            doc = _active_doc()
+            if doc is None:
+                return ToolResult(success=False, output="",
+                                  error="No active document")
+            page_obj = _find_page(doc, page)
+            if page_obj is None:
+                return ToolResult(
+                    success=False, output="",
+                    error=f"TechDraw page not found: {page!r}")
+            group = _check._resolve_group(doc, page_obj)
+            if group is not None:
+                _ensure_page_views(doc, page_obj, group)
+            data_b64 = render_page_preview(page_obj, width=width)
+            data = {"page": str(getattr(page_obj, "Name", "")),
+                    "width": int(width), "preview": True}
+            if filename:
+                png = decode_preview_png(data_b64)
+                with open(filename, "wb") as handle:
+                    handle.write(png)
+                data["filename"] = filename
     except Exception as exc:
         return ToolResult(success=False, output="", error=str(exc))
     return ToolResult(
@@ -228,12 +265,16 @@ EXPORT_DRAWING = ToolDefinition(
         "checked for missing/mismatched dimensions before export. "
         "`dimensions=\"overall\"` adds only overall sizes + full-circle "
         "diameters; `\"none\"` adds none. The conflict-aware placer checks "
-        "text boxes, leaders, extension lines and dimension lines; with "
+        "text boxes, leaders, extension lines and dimension lines and enforces "
+        "minimum annotation spacing (3 mm between labels, 2 mm label/line and "
+        "line/line gaps, 12 mm lane/callout pitch, generous view/frame "
+        "clearance); with "
         "`density_policy=\"auto\"` (default) an unpinned template is planned "
         "against larger ISO variants before HLR and any template escalation "
         "re-plans scale/spacing/view positions (or reduces the standard scale "
-        "when hard overlaps remain); stale or re-keyed tool-created sheets "
-        "with the same page_name are regenerated. Missing/mismatched "
+        "when hard overlaps or spacing violations remain); stale or re-keyed "
+        "tool-created sheets with the same page_name are regenerated and old "
+        "auto-suffixed generated duplicates are removed. Missing/mismatched "
         "dimensions block export unless "
         "`allow_incomplete=true`; hard overlaps are reported as warnings and "
         "block export only when `allow_overlap=false` (default true). The "
@@ -324,8 +365,9 @@ DIMENSION_DRAWING = ToolDefinition(
         "are replaced. Returns the created/adopted manifest and the "
         "dimension check report. Placement checks text boxes, leaders and "
         "extension/dimension lines. This tool is annotation-only: it never "
-        "changes the page template, scale or view layout. Hard overlaps "
-        "block only when allow_overlap=false; regenerate the sheet with "
+        "changes the page template, scale or view layout. Hard overlaps and "
+        "minimum-spacing violations block only when allow_overlap=false; "
+        "regenerate the sheet with "
         "export_drawing when a larger template or re-fitted scale is needed. "
         "Use check_drawing to inspect without modifying."
     ),

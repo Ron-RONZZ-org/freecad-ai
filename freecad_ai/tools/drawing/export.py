@@ -17,6 +17,7 @@ from .common import (
     _view_has_geometry,
     mm_value,
     parse_dimension_mode,
+    isolate_page_updates,
 )
 from . import annotate as _annotate
 from . import check as _check
@@ -376,20 +377,48 @@ def _reusable_page_valid(page, group, sources, view_names, projection,
     return True
 
 
-def _find_generated_page_by_name(doc, page_label):
-    """Find a tool-generated page for the same requested page name."""
+def _generated_key_page_name(page):
+    raw = getattr(page, "FCAIExportKey", None)
+    if not raw:
+        return ""
+    try:
+        payload = json.loads(str(raw))
+    except (TypeError, ValueError):
+        return ""
+    return str(payload.get("page_name", "") or "")
+
+
+def _find_generated_pages_by_name(doc, page_label):
+    """Find all tool-generated pages for the same requested page name.
+
+    Older versions embedded the AppImage mount path in the key, so each
+    session created another page whose free object name got auto-suffixed
+    (``...001``, ``...002``).  Match the key's stored page_name as well as
+    the current label/name so those stale duplicates are cleaned up too.
+    """
     label = str(page_label or "")
     if not label:
-        return None
+        return []
+    matches = []
     for obj in getattr(doc, "Objects", []) or []:
         if getattr(obj, "TypeId", None) != "TechDraw::DrawPage":
             continue
         if not getattr(obj, "FCAIExportKey", None):
             continue
-        if (str(getattr(obj, "Label", "")) == label
-                or str(getattr(obj, "Name", "")) == label):
-            return obj
-    return None
+        names = {
+            str(getattr(obj, "Label", "")),
+            str(getattr(obj, "Name", "")),
+            _generated_key_page_name(obj),
+        }
+        if label in names:
+            matches.append(obj)
+    return matches
+
+
+def _find_generated_page_by_name(doc, page_label):
+    """Find one tool-generated page for the same requested page name."""
+    pages = _find_generated_pages_by_name(doc, page_label)
+    return pages[0] if pages else None
 
 
 def _detach_page_view(page, obj):
@@ -447,21 +476,32 @@ def _remove_generated_page(doc, page):
         _detach_page_view(page, dim)
         _remove_doc_object(doc, dim)
     if group is not None:
-        children = list(getattr(group, "Views", []) or [])
+        child_names = [
+            str(getattr(child, "Name", "") or "")
+            for child in list(getattr(group, "Views", []) or [])
+        ]
         _detach_page_view(page, group)
         # Delete the group before its child projection items so TechDraw does
-        # not report the group's Anchor link as dangling while deleting.
+        # not report the group's Anchor link as dangling while deleting.  The
+        # child objects may be removed as a side effect, so keep names only.
         _remove_doc_object(doc, group)
-        for child in children:
-            if getattr(doc, "getObject", None) is not None:
-                if doc.getObject(str(getattr(child, "Name", ""))) is None:
-                    continue
+        for child_name in child_names:
+            if not child_name:
+                continue
+            getter = getattr(doc, "getObject", None)
+            child = getter(child_name) if callable(getter) else None
+            if child is None:
+                continue
             _detach_page_view(page, child)
             _remove_doc_object(doc, child)
     template = getattr(page, "Template", None)
+    template_name = str(getattr(template, "Name", "") or "")
     _remove_doc_object(doc, page)
     if template is not None and template is not page:
-        _remove_doc_object(doc, template)
+        getter = getattr(doc, "getObject", None)
+        current = getter(template_name) if callable(getter) else template
+        if current is not None:
+            _remove_doc_object(doc, current)
 
 
 def _output_targets(filename: str, formats: list) -> dict:
@@ -701,8 +741,8 @@ def _handle_export_drawing(
                         success=False, output="", error=str(exc))
                 reused = None
         if reused is None:
-            stale = _find_generated_page_by_name(doc, page_label)
-            if stale is not None:
+            stale_pages = _find_generated_pages_by_name(doc, page_label)
+            for stale in stale_pages:
                 try:
                     _remove_generated_page(doc, stale)
                 except ValueError as exc:
@@ -733,6 +773,17 @@ def _handle_export_drawing(
                 page.Template,
                 title_block.keys() if isinstance(title_block, dict) else (),
                 page_label)
+            if not views_ready:
+                try:
+                    page.touch()
+                    group.touch()
+                except Exception:
+                    pass
+                for view in (getattr(group, "Views", []) or []):
+                    try:
+                        view.touch()
+                    except Exception:
+                        pass
             if doc_touched or not views_ready:
                 doc.recompute()
                 _show_and_update_page(page)
@@ -1004,4 +1055,5 @@ def _handle_export_drawing(
         return ToolResult(success=True, output=output, data=data,
                           images=images)
 
-    return _with_undo("Export drawing", do)
+    with isolate_page_updates([page_name or "Drawing"]):
+        return _with_undo("Export drawing", do)

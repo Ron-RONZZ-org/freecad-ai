@@ -23,6 +23,10 @@ search, optimisation, macro runner, reranker).
   inspector for Data and ViewObject properties; `modify_property` reaches
   ViewObject properties (`ViewObject.<name>` or a bare-name fallback) and
   treats a same-value write as a no-op (no `setattr`, no recompute).
+  `open_document` temporarily suspends TechDraw's automatic page restore
+  updates (`GlobalUpdateDrawings`/`AllowPageOverride`) and restores the
+  preferences afterwards, so opening heavy or stale drawing documents does
+  not block in synchronous/async HLR.
   `execute_code`/`run_macro`/`run_skill_script` pass a Qt event-pump as the
   executor's `wait_hook`, surface `sandbox_restore_failed` + document key in
   `ToolResult.data` for the GUI confirmation, and announce a user-approved
@@ -33,11 +37,16 @@ search, optimisation, macro runner, reranker).
 - **`drawing/`** — native TechDraw drawing package (`drawing_tools.py` is a
   compatibility facade re-exporting its names).
   - `common.py` — shared constants/helpers (`_VIEW_AXES`, `_mm_value`,
-    `parse_dimension_mode`, view readiness, circle helper).
+    `parse_dimension_mode`, view readiness, circle helper), plus
+    `suspend_document_page_updates` (guards `open_document` restore against
+    TechDraw page HLR) and `isolate_page_updates` (temporarily clears
+    `KeepUpdated`/touched state on unrelated pages, keeps the target page
+    computeable, and restores page flags and update preferences afterwards).
   - `layout.py` — template frame/title rects (SVG root width/height parsed
     in mm), standard scale selection and view layout planning (computed
     before HLR in one projection pass). Dimensioned layouts reserve an
-    annotation band around each view. `_plan_projection_layout_with_templates`
+    annotation band around each view that grows with the number of views.
+    `_plan_projection_layout_with_templates`
     evaluates template variants together with the requested-scale cap
     (largest scale wins; ties prefer larger spacing then the smaller/first
     template) so `density_policy="auto"` enlarges the sheet before scaling
@@ -47,22 +56,28 @@ search, optimisation, macro runner, reranker).
     string via `FormatSpec` with TechDraw `%w` trailing-zero trimming,
     rotated `DistanceY`/callout extent, padding, page-space view
     origin/anchor, `AnnotationGeometry`) used by both placement and the
-    checker.
-  - `segments.py` — page-space segment/rectangle (Liang–Barsky) and
-    segment/segment collision primitives; adapted from TechDraw Studio
-    (MIT, see `THIRD_PARTY_NOTICES.md`).
+    checker. Defines the minimum-spacing contract: 3 mm label gap, 2 mm
+    label-line/line-line gap, 3 mm view/frame clearance, 12 mm lane and
+    callout pitches, 8 mm view-to-annotation gap.
+  - `segments.py` — page-space segment/rectangle (Liang–Barsky),
+    segment/segment collision primitives, and fast bounds-gated distance
+    helpers (`segment_box_within`, `segments_within`); adapted from TechDraw
+    Studio (MIT, see `THIRD_PARTY_NOTICES.md`).
   - `candidates.py` — concrete placement options with full leader,
     extension and dimension-line geometry; linear candidates use calibrated
     text-to-line offset (applied per side so the dimension line stays clear
-    of the view on `above`/`left` sides too) and along-line label shifts,
-    callouts use radial leader options with a diameter corridor and max
+    of the view on `above`/`left` sides too), 12 mm lanes and along-line
+    label shifts (short-span labels sit outside with a line gap), callouts
+    use radial leader options with 12 mm slots, a diameter corridor and max
     leader length.
   - `solver.py` — conflict-list scoring over candidate options with
     deterministic simulated annealing, greedy initialisation and
     conflict-directed single/pair repair; hard conflicts are text overlap,
-    segment-through-text, view/title/frame violations (including a dimension
-    line crossing its own view; extension lines may start on their own
-    view); line-line crossings are soft except against the title/frame.
+    minimum label/label-line/line-line spacing violations, segment-through-
+    text, view/title/frame clearance violations (including a dimension line
+    crossing its own view; extension lines may start on their own view);
+    line-line crossings are strongly penalised soft conflicts except against
+    the title/frame.
   - `density.py` — sheet density escalation policy (`auto`: enlarge an
     unpinned ISO template including portrait→landscape fallback when no
     larger same-orientation stock template exists, then reduce scale;
@@ -72,7 +87,9 @@ search, optimisation, macro runner, reranker).
     across views), significant-component feature spans (connected-component
     and length filtering ignore engraved-text/detail fragments), full circles
     and interrupted-circle arc groups as Diameters, hull/fillet arcs as Radii
-    (one per radius), and circle centre positions via centre vertices. No
+    (one per radius), and circle centre positions via centre vertices (using
+    the referenced vertex coordinates so expected value matches TechDraw's
+    raw value). No
     candidate cap; expected values divide by the group scale. View-local
     geometry points are normalised into the dimension-anchor frame (TechDraw's
     visible-geometry Y axis is inverted relative to page/dimension Y) by
@@ -88,11 +105,13 @@ search, optimisation, macro runner, reranker).
     idempotently. Placement warnings are reported in the manifest; candidates
     are never capped. Also provides `add_manual_dimension` (`UserDim_*`).
   - `check.py` — coverage/value/overlap report: missing, mismatch, corrupt,
-    extras, adopted; warnings for `overlap`, `overlap_view`,
-    `overlap_title_block`, `out_of_frame`, `leader_crosses_text`,
+    extras, adopted; warnings for `overlap`, `label_too_close`,
+    `label_line_too_close`, `line_too_close`, `overlap_view`,
+    `view_too_close`, `overlap_title_block`, `title_block_too_close`,
+    `frame_too_close`, `out_of_frame`, `leader_crosses_text`,
     `line_crosses_text`, `line_crosses_line` and `line_crosses_view` using
-    the shared `AnnotationGeometry` footprint (`ok` is true when no
-    missing/mismatch/corrupt errors remain).
+    the shared `AnnotationGeometry` footprint and spacing contract (`ok` is
+    true when no missing/mismatch/corrupt errors remain).
   - `export.py` — `export_drawing` creates a TechDraw page from explicit
     `objects` (requires GUI), fits views, waits for HLR, applies dimensions
     (`dimensions="full"` default; `"overall"` = legacy overall sizes + full
@@ -108,7 +127,8 @@ search, optimisation, macro runner, reranker).
     `"fixed"` stays on the requested sheet. Reuse validates the actual
     template, scale, spacing and view positions against a fresh layout plan;
     stale or differently-keyed tool-generated pages with the same
-    `page_name` are removed and regenerated (refusing when they contain
+    `page_name` (including auto-suffixed old duplicates matched by the
+    stored key) are removed and regenerated (refusing when they contain
     user-added objects), while hand-authored pages are never deleted. Sets
     template fields as before (`title_block`, placeholders cleared,
     `sheet_number` default `1 / 1`); relative filenames resolve under the
