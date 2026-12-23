@@ -116,8 +116,16 @@ def dims_needing_refresh(doc):
     return ready
 
 
-def _repair_references(dim) -> bool:
-    """Re-resolve a stored geometry signature against the current view."""
+def _repair_references(dim):
+    """Re-resolve a stored geometry signature against the current view.
+
+    Returns True when references were rewritten, False when no repair was
+    needed/possible for a legacy dim, and None when a stored signature could
+    not be resolved (the dimension must not be recomputed).
+    """
+    signature = getattr(dim, "FCAIGeomSpec", None)
+    if not signature:
+        return False
     try:
         from ..tools.drawing.refs import dim_refs, resolve_dim_references
         from ..tools.drawing.spec import view_geometry_from_view
@@ -126,15 +134,17 @@ def _repair_references(dim) -> bool:
     try:
         view, current_refs = dim_refs(dim)
         if view is None:
-            return False
+            return None
         geom = view_geometry_from_view(view, 1.0)
         new_refs = resolve_dim_references(dim, geom)
-        if new_refs is None or new_refs == current_refs:
+        if new_refs is None:
+            return None
+        if new_refs == current_refs:
             return False
         dim.References2D = [(view, new_refs)]
         return True
     except Exception:
-        return False
+        return None
 
 
 def _refresh_doc(doc) -> None:
@@ -154,8 +164,11 @@ def _refresh_doc(doc) -> None:
             count = previous[1] + 1
         else:
             count = 1
+        repair = _repair_references(dim)
+        if repair is None:
+            book[name] = (token, _MAX_ATTEMPTS)
+            continue
         book[name] = (token, count)
-        _repair_references(dim)
         selected.append(dim)
     if not selected:
         return
