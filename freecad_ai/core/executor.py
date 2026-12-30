@@ -389,7 +389,7 @@ def _open_block(document_path, who, new_name, linked_paths=()):
 #      here, read and baselined by the parent after the process exits
 #   2. Features that build a null/invalid Shape without raising
 _SANDBOX_HARNESS = '''import sys, os as _os, json, traceback
-{collect_fn_src}
+{guard_import}{collect_fn_src}
 result = {{"ok": False, "error": ""}}
 try:
     import FreeCAD as App
@@ -495,7 +495,8 @@ try:
     import linecache as _linecache
     _linecache.cache["<execute_code>"] = (
         len(_fcai_src), None, _fcai_src.splitlines(True), "<execute_code>")
-    exec(compile(_fcai_src, "<execute_code>", "exec"), globals())
+    with _fcai_confine():
+        exec(compile(_fcai_src, "<execute_code>", "exec"), globals())
     # --- end user code ---
     doc.recompute()
     _os.write(2, b"\\n{end_marker}\\n")
@@ -546,7 +547,7 @@ finally:
 # leaves what it printed. The code is exec'd from its source rather than
 # pasted in indented, which would change multi-line string literals.
 _HEADLESS_HARNESS = '''import sys, os as _os, json, traceback
-WORK_DIR = {work_dir!r}
+{guard_import}WORK_DIR = {work_dir!r}
 result = {{"ok": False, "error": ""}}
 _out = open(_os.path.join(WORK_DIR, "output.log"), "w", encoding="utf-8", buffering=1)
 _err = open(_os.path.join(WORK_DIR, "stderr.log"), "w", encoding="utf-8", buffering=1)
@@ -567,7 +568,8 @@ try:
     _saved = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = _out, _err
     try:
-        exec(compile(_src, _path, "exec"), _ns)
+        with _fcai_confine():
+            exec(compile(_src, _path, "exec"), _ns)
     except SystemExit as _exit:
         if _exit.code not in (None, 0):
             raise
@@ -603,10 +605,13 @@ def _build_child_script(code, *, document_path, result_path, mode="sandbox",
     ``sandbox``: the pass/fail pre-check used by execute_code.
     ``headless``: execute_code_headless (#114).
     """
+    from .confinement import child_guard_import
+    guard_import = child_guard_import()
     if mode == "sandbox":
         if ready_path is None:
             ready_path = result_path + ".ready"
         return _SANDBOX_HARNESS.format(
+            guard_import=guard_import,
             collect_fn_src=inspect.getsource(_collect_object_issues),
             begin_marker=_USER_CODE_BEGIN,
             end_marker=_USER_CODE_END,
@@ -619,6 +624,7 @@ def _build_child_script(code, *, document_path, result_path, mode="sandbox",
         )
     if mode == "headless":
         return _HEADLESS_HARNESS.format(
+            guard_import=guard_import,
             work_dir=os.path.dirname(result_path),
             gui_stub=_GUI_STUB,
             open_block=_open_block(document_path, "Headless", "Headless"),
@@ -1099,7 +1105,9 @@ def execute_code(code: str, timeout: int | None = None, sandbox: bool = True,
                 pass
 
         try:
-            exec(code, namespace)
+            from .confinement import confine
+            with confine():
+                exec(code, namespace)
         finally:
             if not skip_safety:
                 try:

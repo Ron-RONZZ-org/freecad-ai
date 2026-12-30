@@ -123,7 +123,10 @@ class MCPServer:
 
     def __init__(self, registry: ToolRegistry, transport=None, executor=None,
                  cache_hints=None):
-        self._registry = registry
+        # Network-facing surface: code-execution tools are only offered when a
+        # confinement workspace is configured (FREECAD_MCP_WORKSPACE_DIR).
+        from ..core.confinement import apply_server_policy
+        self._registry = apply_server_policy(registry)
         self._transport = transport
         self._executor = executor
         # Resolved once: a per-request config read would put a JSON file in

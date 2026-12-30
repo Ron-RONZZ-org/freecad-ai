@@ -1,0 +1,75 @@
+# Hardened systemd unit for the FreeCAD AI MCP server (HTTP mode).
+#
+# This unit is the kernel-enforced boundary behind the workspace confinement
+# described in the README ("Workspace confinement for code-execution tools"):
+# the audit hook in freecad_ai.core.confinement is in-process policy, this
+# unit makes the filesystem, credentials and network rules hold even if the
+# hook is bypassed.
+#
+# Adjust the paths, the service user and FREECAD_MCP_WORKSPACE_DIR before
+# installing:
+#   sudo useradd --system --no-create-home --shell /usr/sbin/nologin freecad
+#   sudo install -d -o freecad -g freecad -m 755 /var/lib/freecad-mcp
+#   sudo install -d -o freecad -g freecad -m 2775 /srv/freecad-workspace
+#   sudo install -m 644 contrib/freecad-mcp.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now freecad-mcp
+#
+# Notes
+# * FREECAD_MCP_WORKSPACE_DIR is required for execute_code /
+#   execute_code_headless / run_macro to be offered over MCP at all.
+# * Keep the bearer token file readable by the service user only
+#   (chown freecad, mode 0600); it is referenced as file:/path.
+# * The network fence allows loopback and Docker bridge sources (default
+#   pool 172.16.0.0/12); widen it only for concrete local clients.
+# * InaccessiblePaths hides ssh keys and agent token stores from the process.
+[Unit]
+Description=FreeCAD AI MCP HTTP server (host-hosted FreeCAD)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=freecad
+Group=freecad
+Environment=HOME=/var/lib/freecad-mcp
+Environment=APPIMAGE_EXTRACT_AND_RUN=1
+Environment=MCP_HOST=172.17.0.1
+Environment=MCP_PORT=3000
+Environment=MCP_ALLOWED_HOSTS=172.17.0.1,ronzz-linux-server-2
+Environment=MCP_AUTH_TOKEN=file:/etc/freecad-mcp/token
+Environment=FREECAD_MCP_WORKSPACE_DIR=/srv/freecad-workspace
+WorkingDirectory=/opt/freecad-ai
+ExecStart=/usr/bin/xvfb-run -a /opt/freecad/sw/FreeCAD.AppImage /opt/freecad-ai/mcp_server_http.py
+Restart=on-failure
+RestartSec=5
+
+# Kernel sandbox
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/srv/freecad-workspace /var/lib/freecad-mcp
+# Hide ssh keys / user homes and the token store directory (add any other
+# secret directories your deployment keeps). The token file referenced by
+# MCP_AUTH_TOKEN=file:... must NOT be under an inaccessible path.
+InaccessiblePaths=/home /root
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressAllow=127.0.0.1 172.16.0.0/12
+IPAddressDeny=any
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target
