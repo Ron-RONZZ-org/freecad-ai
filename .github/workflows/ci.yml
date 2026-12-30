@@ -1,20 +1,56 @@
 name: ci
 
+# Tests gate pull requests; main pushes only deploy (no post-merge test rerun).
 on:
   push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - 'docs/**'
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   unit:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Required check: always report; docs-only PRs no-op quickly.
+      - name: Detect code changes
+        id: changes
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags origin "${{ github.base_ref }}"
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
+            | grep -qvE '\.md$|^LICENSE|^docs/'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-python@v5
+        if: steps.changes.outputs.code == 'true'
         with:
           python-version: "3.12"
+
       - name: Install pytest
+        if: steps.changes.outputs.code == 'true'
         run: python -m pip install --upgrade pip pytest
+
       - name: Unit tests (non-GUI)
+        if: steps.changes.outputs.code == 'true'
         env:
           # The Qt/GUI unit tests need FreeCAD's bundled PySide6 + a display;
           # they are excluded here and run inside FreeCAD by the maintainer.
@@ -35,8 +71,7 @@ jobs:
   # Needs the repository variables MCP_DEPLOY_ENABLED=true, MCP_DEPLOY_HOST
   # and MCP_DEPLOY_USER, and the secret MCP_DEPLOY_SSH_KEY.
   deploy:
-    needs: unit
-    if: github.ref == 'refs/heads/main' && vars.MCP_DEPLOY_ENABLED == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MCP_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Deploy to ronzz-linux-server-2
