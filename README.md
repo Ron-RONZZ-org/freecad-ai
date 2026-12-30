@@ -386,6 +386,33 @@ Three ways to start it, differing in who owns the FreeCAD process:
 
 > **The MCP server is unauthenticated by default.** Anything that can reach the address it is bound to can run FreeCAD tools, including arbitrary Python. On the `127.0.0.1` default that means any process on your machine. Set a bearer token in the **AI Settings** MCP Servers section (or `MCP_AUTH_TOKEN`) to require `Authorization: Bearer <token>` on every request; clients pass it as a header (e.g. `claude mcp add --transport http freecad http://127.0.0.1:3000/mcp -H "Authorization: Bearer <token>"`).
 
+#### Workspace confinement for code-execution tools
+
+Because the MCP server can be reached over the network, the three tools that
+run arbitrary code — `execute_code`, `execute_code_headless` and `run_macro` —
+are **confined to a workspace**:
+
+- Set `FREECAD_MCP_WORKSPACE_DIR=/path/to/workspace` (environment variable of
+  the FreeCAD process running the MCP server). **Without it the MCP server
+  does not offer those three tools at all** — a client gets the CAD/FEM/API
+  tools only. The chat panel is unaffected.
+- While confined code runs, a `sys.addaudithook` policy allows file writes
+  only inside the workspace (the current directory is the workspace; relative
+  paths resolve there) and refuses process spawning (`os.system`,
+  `subprocess`, `os.exec`/`fork`/`posix_spawn`), sockets (`connect`/`bind`)
+  and `ctypes` library loading. Violations raise a clear error naming the
+  workspace. The headless children (`execute_code_headless` and the sandbox
+  pre-check) run under the same policy.
+- The audit hook is in-process policy, **not a kernel boundary** — code with
+  native-memory access could bypass it. On a host, back it with the systemd
+  unit in [`contrib/freecad-mcp.service`](contrib/freecad-mcp.service): a
+  dedicated user, `ProtectSystem=strict`, `ReadWritePaths=` on the workspace
+  only, `InaccessiblePaths=` over ssh keys and token stores,
+  `NoNewPrivileges=yes`, no capabilities and a local-only network fence
+  (`IPAddressAllow=127.0.0.1 172.16.0.0/12`, `IPAddressDeny=any` — the server
+  needs no internet egress). That unit is the actual security boundary; the
+  hook is the per-call policy the model experiences.
+
 Note that Claude Code loads MCP tools **at session start** — a server added mid-session won't appear until the next launch.
 
 Full setup, including Flatpak paths, `MCP_HOST`/`MCP_PORT`, and why the STDIO mode needs the `bash -c` wrapper: [MCP Integration](https://github.com/ghbalf/freecad-ai/wiki/MCP-Integration#mcp-server-exposing-freecad-tools) in the wiki.

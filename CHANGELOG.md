@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Workspace confinement for MCP code-execution tools.** The network-facing
+  MCP server now offers `execute_code`, `execute_code_headless` and
+  `run_macro` only when `FREECAD_MCP_WORKSPACE_DIR` points to a directory
+  (without it the registry drops those tools; the chat panel is unchanged).
+  While confined code runs, a `sys.addaudithook` policy allows file writes
+  only inside the workspace and refuses process spawning (`os.system`,
+  `subprocess.Popen`, `os.exec`/`fork`/`posix_spawn`, `os.kill`), sockets
+  (`connect`/`bind`/`sendto`) and `ctypes.dlopen`/`dlsym`; the headless
+  children (sandbox pre-check, `execute_code_headless`) run under the same
+  policy. `contrib/freecad-mcp.service` documents the kernel-level companion
+  (dedicated user, `ProtectSystem=strict`, `ReadWritePaths`, `InaccessiblePaths`,
+  `NoNewPrivileges`, local-only network fence). Tool registry gains
+  `unregister()`. `tests/unit/test_confinement.py` covers the policy matrix.
 - **Geometry-derived TechDraw dimensioning.** `export_drawing` now defaults
   to `dimensions="full"` and generates a complete dimension set for the
   orthographic views — overall extents, feature spans from significant

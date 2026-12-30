@@ -1,4 +1,6 @@
 import sys, os as _os, json, traceback
+import contextlib as _fcai_ctl
+_fcai_confine = _fcai_ctl.nullcontext
 def _collect_object_issues(objects_state, baseline_bad):
     """Return post-execution validation issues the executed code is responsible for.
 
@@ -169,7 +171,8 @@ try:
     import linecache as _linecache
     _linecache.cache["<execute_code>"] = (
         len(_fcai_src), None, _fcai_src.splitlines(True), "<execute_code>")
-    exec(compile(_fcai_src, "<execute_code>", "exec"), globals())
+    with _fcai_confine():
+        exec(compile(_fcai_src, "<execute_code>", "exec"), globals())
     # --- end user code ---
     doc.recompute()
     _os.write(2, b"\n__FCAI_USER_CODE_END__\n")
