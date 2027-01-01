@@ -21,6 +21,10 @@
 #   (chown freecad, mode 0600); it is referenced as file:/path.
 # * The network fence allows loopback and Docker bridge sources (default
 #   pool 172.16.0.0/12); widen it only for concrete local clients.
+#   Add the host's OWN primary address as well: a connection local to the
+#   host (curl http://<MCP_HOST>:<MCP_PORT>) is sourced from that address,
+#   not from 127.0.0.1, so with IPAddressDeny=any it is dropped unless
+#   listed (e.g. IPAddressAllow=127.0.0.1 172.16.0.0/12 10.0.1.164/32).
 # * InaccessiblePaths hides ssh keys and agent token stores from the process.
 [Unit]
 Description=FreeCAD AI MCP HTTP server (host-hosted FreeCAD)
@@ -67,6 +71,9 @@ RestrictRealtime=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=no
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Allow loopback and the Docker pool; append the host's primary address
+# (e.g. 10.0.1.164/32) so host-local clients are not dropped: they are
+# sourced from it, not from 127.0.0.1.
 IPAddressAllow=127.0.0.1 172.16.0.0/12
 IPAddressDeny=any
 MemoryMax=2G
